@@ -117,6 +117,18 @@ async def test_close_whales_share_one_message_and_repeats_are_ignored(start_bot,
     assert len(fake_telegram.messages) == 1  # the repeat didn't become a second message
 
 
+async def test_another_symbols_whale_with_the_same_trade_id_is_no_repeat(start_bot, publish, fake_telegram, symbol):
+    # Binance numbers each symbol's trades: the same id in two symbols is two trades.
+    await start_bot()
+    other = symbol.replace("USDT", "OTHERUSDT")
+    first, second = _alert(symbol, "7"), _alert(other, "7", seconds=0.4)
+    await publish(first)
+    await publish(second)
+
+    [message] = await _messages(fake_telegram, 1)
+    assert message == format_card(first) + "\n\n" + format_card(second)
+
+
 async def test_whales_far_apart_are_separate_messages(start_bot, publish, fake_telegram, symbol):
     await start_bot()
     await publish(_alert(symbol, "1"))

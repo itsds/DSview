@@ -16,7 +16,8 @@ Delivery is at-least-once. Offsets are committed by hand, and only past
 alerts that have been sent: a whale still waiting for its group to close,
 or for Telegram to come back, keeps its offset uncommitted, so a crash or
 restart reads it again rather than losing it. Repeats are ignored on
-(exchange, trade_id) — the detector can publish the same whale twice
+(exchange, symbol, trade_id) — an exchange numbers each symbol's trades,
+so two symbols' whales can share an id — the detector can publish the same whale twice
 (see its docstring), and a re-read after a restart would repeat the
 last few — for the last SEEN_KEYS_KEPT whales. A whale sent just before
 a crash and re-read after it is the one repeat that can still reach the
@@ -167,9 +168,9 @@ class WhaleTelegramBot:
 
         trade_id = alert.get("trade_id")
         if trade_id is not None:  # without one there's no telling repeats apart
-            key = (str(alert.get("exchange")), str(trade_id))
+            key = (str(alert.get("exchange")), str(alert.get("symbol")), str(trade_id))
             if key in self._seen:
-                logger.info("Skipping a repeat of whale %s:%s", *key)
+                logger.info("Skipping a repeat of whale %s:%s:%s", *key)
                 return
             self._seen[key] = None
             if len(self._seen) > SEEN_KEYS_KEPT:

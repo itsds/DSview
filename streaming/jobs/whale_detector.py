@@ -46,7 +46,8 @@ acknowledged before the next trade is read, but the consumer
 auto-commits its offsets. So a publish that still fails after the
 producer's own retries is logged, alert included, and skipped; and a
 crash can re-read the last few seconds of trades and repeat their
-alerts. Consumers that mind duplicates dedupe on (exchange, trade_id).
+alerts. Consumers that mind duplicates dedupe on (exchange, symbol,
+trade_id): an exchange numbers each symbol's trades.
 
 Author: @DS
 """
