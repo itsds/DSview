@@ -32,6 +32,7 @@ async def test_bronze_keeps_everything_silver_dedups_gold_has_finalized_candles(
     spark, trade_producer, symbol, tmp_path
 ):
     root = str(tmp_path)
+    other = symbol.replace("USDT", "OTHERUSDT")
     queries = start_storage_queries(spark, data_root=root)
     try:
         wait_for(
@@ -40,6 +41,11 @@ async def test_bronze_keeps_everything_silver_dedups_gold_has_finalized_candles(
             message="storage queries never started",
         )
         at = lambda seconds: BASE + timedelta(seconds=seconds)  # noqa: E731
+        # Another symbol's trade with the same id as the first one below: a
+        # different trade (an exchange numbers each symbol's trades), so
+        # Silver keeps both. Sent first: once the trades below move the
+        # watermark on, a 10:00:30 trade would be late.
+        await trade_producer.send(make_trade(other, "7", "1", event_time=at(30), trade_id=f"a-{symbol}"))
         for seconds, price, quantity, trade_id in [
             (5, "100", "1", "a"),
             (20, "102", "2", "b"),
@@ -54,12 +60,13 @@ async def test_bronze_keeps_everything_silver_dedups_gold_has_finalized_candles(
         gold = wait_for(lambda: _rows(spark, f"{root}/gold/candles_1m", symbol), timeout=90, message="no Gold candle")
         bronze = wait_for(lambda: len(_rows(spark, f"{root}/bronze/trades", symbol)) == 5 or None, timeout=30)
         silver = wait_for(lambda: len(_rows(spark, f"{root}/silver/trades", symbol)) == 4 or None, timeout=30)
+        silver_other = wait_for(lambda: len(_rows(spark, f"{root}/silver/trades", other)) == 1 or None, timeout=30)
         footprint = wait_for(lambda: _rows(spark, f"{root}/gold/footprint_1m", symbol), timeout=60, message="no Gold footprint")
     finally:
         for query in queries:
             query.stop()
 
-    assert bronze and silver  # five rows in Bronze, the repeat gone from Silver
+    assert bronze and silver and silver_other  # five rows in Bronze, the repeat gone from Silver, the other symbol's kept
 
     # Append mode: one row per finalized window, and only the 10:00 one is.
     [candle] = [_row_to_candle(row) for row in gold]
