@@ -3,15 +3,16 @@ footprint.py
 
 The volume footprint's endpoints (Phase 3b): history and volume profiles
 from Postgres's footprint_1m, live minutes from Redis — the same split as
-candles, for the same reason. footprint_1m stores $1 levels per minute
-(config/settings.py's FOOTPRINT_PRICE_STEP); every read merges them into
-the rows and bars it asks for (postgres_client.py's FootprintReader).
+candles, for the same reason. footprint_1m stores levels per minute at
+each symbol's step (config/settings.py's footprint_step(): BTCUSDT $1,
+ETHUSDT $0.10, SOLUSDT $0.01); every read merges them into the rows and
+bars it asks for (postgres_client.py's FootprintReader).
 
 - `GET /footprint/{symbol}?timeframe=5m&start=…&end=…&row_size=10`: the
   footprint of every bar from `start` to `end` (`end` defaults to now;
   both are widened to whole bars), on a footprint timeframe (1m to 1h,
-  FOOTPRINT_TIMEFRAMES), in rows `row_size` wide (a multiple of the step,
-  $1 by default). At most MAX_BARS bars per request: the chart only asks
+  FOOTPRINT_TIMEFRAMES), in rows `row_size` wide (a multiple of the
+  symbol's step, the step itself by default; 422 otherwise). At most MAX_BARS bars per request: the chart only asks
   for the bars on screen, once zoomed in far enough to read them.
 
       [{"window_start": "2026-11-20T10:15:00Z",
@@ -53,7 +54,7 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, HTTPException, Query, WebSocket, status
 
-from config.settings import FOOTPRINT_PRICE_STEP, FOOTPRINT_TIMEFRAMES, TIMEFRAMES
+from config.settings import FOOTPRINT_TIMEFRAMES, TIMEFRAMES, footprint_step
 
 from postgres_client import FootprintReader
 from redis_client import CandleRedisReader
@@ -86,17 +87,18 @@ def _bar_ceil(moment: datetime, size: timedelta) -> datetime:
     return floor if floor == moment else floor + size
 
 
-def _row_size(text: str | None) -> Decimal | None:
-    """A row size from the query string: a positive multiple of FOOTPRINT_PRICE_STEP, else 422."""
+def _row_size(text: str | None, symbol: str) -> Decimal | None:
+    """A row size from the query string: a positive multiple of `symbol`'s footprint step, else 422."""
     if text is None:
         return None
+    step = footprint_step(symbol)
     try:
         size = Decimal(text)
     except InvalidOperation:
         size = None
-    if size is None or not size.is_finite() or size <= 0 or size % FOOTPRINT_PRICE_STEP != 0:
+    if size is None or not size.is_finite() or size <= 0 or size % step != 0:
         raise HTTPException(
-            status_code=422, detail=f"row_size must be a positive multiple of the footprint's step, {FOOTPRINT_PRICE_STEP}"
+            status_code=422, detail=f"row_size must be a positive multiple of {symbol}'s footprint step, {step}"
         )
     return size
 
@@ -115,13 +117,13 @@ def get_footprint(
     start: datetime,
     end: datetime | None = None,
     timeframe: str = "1m",
-    row_size: str = str(FOOTPRINT_PRICE_STEP),
+    row_size: str | None = None,
     pipeline: PipelineName = pipeline_query(),
 ) -> list[dict]:
-    """The footprint of `symbol`'s `timeframe` bars from `start` to `end`, in rows of `row_size`."""
+    """The footprint of `symbol`'s `timeframe` bars from `start` to `end`, in rows of `row_size` (the symbol's step by default)."""
     if timeframe not in FOOTPRINT_TIMEFRAMES:
         raise HTTPException(status_code=422, detail=f"the footprint's timeframes are {list(FOOTPRINT_TIMEFRAMES)}")
-    size = _row_size(row_size)
+    size = _row_size(row_size, symbol) if row_size is not None else footprint_step(symbol)
     start, end = _range(start, end)
     bar = TIMEFRAMES[timeframe]
     start, end = _bar_floor(start, bar), _bar_ceil(end, bar)
@@ -145,7 +147,7 @@ def get_profile(
     pipeline: PipelineName = pipeline_query(),
 ) -> dict:
     """The volume profile of `symbol` over [start, end): about `rows` rows, or rows `row_size` wide."""
-    size = _row_size(row_size)
+    size = _row_size(row_size, symbol)
     start, end = _range(start, end)
     reader = FootprintReader(dsn=resolve(pipeline).postgres_dsn)
     try:

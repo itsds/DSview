@@ -1,4 +1,4 @@
-"""Tests for config/settings.py's pipelines: live keeps its names, replay gets its own (Phase 4a)."""
+"""Tests for config/settings.py: the pipelines (live keeps its names, replay gets its own: Phase 4a) and the instrument catalogue (Phase 5a)."""
 
 from __future__ import annotations
 
@@ -88,3 +88,48 @@ def test_a_misspelt_dsview_pipeline_stops_every_service_at_import():
     result = subprocess.run([sys.executable, "-c", "import config.settings"], env=env, capture_output=True, text=True)
     assert result.returncode != 0
     assert "unknown pipeline 'replya'" in result.stderr
+
+
+# --- the instrument catalogue (Phase 5a) --------------------------------------
+
+
+def _settings_in_subprocess(script: str, **env_vars: str) -> subprocess.CompletedProcess:
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("DSVIEW_")}, **env_vars, "PYTHONPATH": str(REPO_ROOT)}
+    return subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+
+
+def test_every_default_symbol_is_catalogued_with_a_step_and_a_threshold():
+    from decimal import Decimal
+
+    assert settings.uncatalogued(settings.SYMBOLS) == []
+    for symbol in settings.SYMBOLS:
+        listed = settings.INSTRUMENTS[symbol]
+        assert listed.symbol == symbol and listed.exchange == "binance"
+        assert listed.footprint_step > 0
+        assert symbol in settings.WHALE_THRESHOLDS_USD
+    # BTCUSDT's step is the $1 its stored footprint was written at.
+    assert settings.footprint_step("BTCUSDT") == Decimal("1")
+
+
+def test_an_unlisted_symbol_gets_the_defaults_btcusdt_always_had():
+    unlisted = settings.instrument("T0NOTLISTEDUSDT")
+    assert unlisted.footprint_step == settings.DEFAULT_FOOTPRINT_PRICE_STEP == settings.footprint_step("BTCUSDT")
+    assert unlisted.price_decimals == 2
+    assert settings.whale_threshold_usd("T0NOTLISTEDUSDT") == settings.WHALE_THRESHOLD_USD
+    assert settings.uncatalogued(["BTCUSDT", "T0NOTLISTEDUSDT"]) == ["T0NOTLISTEDUSDT"]
+
+
+def test_whale_thresholds_are_overridden_per_symbol_and_the_fallback_on_its_own():
+    script = (
+        "import json; from config import settings as s; "
+        "print(json.dumps([str(s.whale_threshold_usd(x)) for x in ('BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'OTHERUSDT')]))"
+    )
+    result = _settings_in_subprocess(script, DSVIEW_WHALE_THRESHOLDS_USD="ETHUSDT=75000, SOLUSDT=20000.5", DSVIEW_WHALE_THRESHOLD_USD="1234")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["100000", "75000", "20000.5", "1234"]
+
+
+def test_a_malformed_threshold_override_stops_every_service_at_import():
+    result = _settings_in_subprocess("import config.settings", DSVIEW_WHALE_THRESHOLDS_USD="ETHUSDT:75000")
+    assert result.returncode != 0
+    assert "DSVIEW_WHALE_THRESHOLDS_USD: expected SYMBOL=number pairs" in result.stderr

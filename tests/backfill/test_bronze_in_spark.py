@@ -8,6 +8,7 @@ aggregation (streaming/candle_windowing.py) agree with the klines.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pytest
 from pyspark.sql import functions as F
@@ -60,12 +61,19 @@ async def test_spark_reads_both_bronze_datasets_and_their_candles_agree(
     assert mismatches.count() == 0
 
 
+@pytest.mark.parametrize("step", [None, Decimal("0.01")], ids=["default step", "a catalogued 0.01 step"])
 async def test_the_backfills_footprint_matches_sparks_live_aggregation_of_the_same_trades(
-    spark, fake_binance, fake_time, pg, symbol, tmp_path
+    spark, fake_binance, fake_time, pg, symbol, tmp_path, monkeypatch, step
 ):
     # backfill/footprint_rows.py (pyarrow, history) and
-    # streaming/footprint_windowing.py (Spark, live) bucket the same way.
+    # streaming/footprint_windowing.py (Spark, live) bucket the same way,
+    # each at the symbol's step from config/settings.py's catalogue.
+    from config import settings
+
     from footprint_windowing import build_footprint
+
+    if step is not None:
+        monkeypatch.setitem(settings.INSTRUMENTS, symbol, settings.Instrument(symbol, "binance", symbol, "USDT", 2, step))
 
     store = CandleStore()
     budget = WeightBudget(wall_clock=fake_time.clock, sleep=fake_time.sleep)
@@ -88,3 +96,7 @@ async def test_the_backfills_footprint_matches_sparks_live_aggregation_of_the_sa
     }
     assert len(stored) > 1440
     assert stored == built
+    expected_step = step or settings.DEFAULT_FOOTPRINT_PRICE_STEP
+    assert all(price % expected_step == 0 for _, price in stored)
+    if step is not None:
+        assert any(price % 1 != 0 for _, price in stored)  # the finer step was used, not $1

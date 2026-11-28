@@ -23,7 +23,8 @@ so the same decimal gives the same double either way, however many
 trailing zeros it carries.
 
 **The footprint** (`read_footprint()`): each day's aggTrades bucketed into
-$1 levels per minute by backfill/footprint_rows.py, the same rows the
+levels per minute at the symbol's step (BTCUSDT's $1, SOLUSDT's $0.01,
+...) by backfill/footprint_rows.py, the same rows the
 backfill loads into `footprint_1m`, then summed per bar and level. Only
 bars inside the span the day files cover get one (bronze_files.coverage();
 30 days by default): a bar half covered would show half its volume.
@@ -43,11 +44,13 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from config.settings import footprint_step
+
 from bronze_files import AGG_TRADES, KLINES, coverage, day_path
 from footprint_rows import footprint_table
 
 # One footprint level of a bar: (price, buy volume, sell volume), the price
-# the level's lower bound (config/settings.py's FOOTPRINT_PRICE_STEP).
+# the level's lower bound (config/settings.py's footprint_step()).
 Level = Tuple[Decimal, Decimal, Decimal]
 
 _KLINE_COLUMNS = ["window_start", "open", "high", "low", "close", "volume", "trade_count"]
@@ -131,7 +134,8 @@ def read_footprint(
         span = coverage(path)
         if span is not None:
             covered_from, covered_until = span[0] // 1000, span[1] // 1000
-            rows = footprint_table(pq.read_table(path, columns=["event_time", "price", "quantity", "side"]))
+            trades = pq.read_table(path, columns=["event_time", "price", "quantity", "side"])
+            rows = footprint_table(trades, footprint_step(symbol))
             footprints.update(_bars(rows, bar_seconds, max(start, covered_from), min(end, covered_until)))
         day = date.fromordinal(day.toordinal() + 1)
     return footprints
