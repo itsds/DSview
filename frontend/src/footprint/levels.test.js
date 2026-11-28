@@ -3,32 +3,42 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
-  FOOTPRINT_PRICE_STEP,
   FOOTPRINT_TIMEFRAMES,
   IMBALANCE_RATIO,
   MIN_ROW_PX,
-  ROW_SIZES,
+  ROW_STEPS,
   barStats,
   combineLevels,
+  formatRowSize,
   formatVolume,
   mergeLevels,
   parseLevels,
   pickRowSize,
+  rowSize,
   valueArea,
 } from "./levels.js";
 
 const settings = readFileSync(new URL("../../../config/settings.py", import.meta.url), "utf8");
 
 describe("the footprint's contract", () => {
-  it("matches config/settings.py's step and timeframes", () => {
-    const [, step] = settings.match(/^FOOTPRINT_PRICE_STEP[^=]*= Decimal\("([^"]+)"\)/m);
+  it("matches config/settings.py's timeframes", () => {
     const [, timeframes] = settings.match(/^FOOTPRINT_TIMEFRAMES[^=]*= \(([^)]*)\)/m);
-    expect(FOOTPRINT_PRICE_STEP).toBe(Number(step));
     expect(FOOTPRINT_TIMEFRAMES).toEqual([...timeframes.matchAll(/"([^"]+)"/g)].map((m) => m[1]));
   });
 
-  it("only offers row sizes that are multiples of the step", () => {
-    for (const size of ROW_SIZES) expect((size / FOOTPRINT_PRICE_STEP) % 1).toBe(0);
+  it("only offers whole numbers of steps", () => {
+    for (const steps of ROW_STEPS) expect(Number.isInteger(steps)).toBe(true);
+  });
+});
+
+describe("rowSize", () => {
+  it("is a number of the symbol's steps in dollars, without float drift", () => {
+    expect(rowSize(5, 1)).toBe(5);
+    expect(rowSize(5, 0.01)).toBe(0.05);
+    expect(rowSize(3, 0.1)).toBe(0.3); // 3 × 0.1 is 0.30000000000000004 in floats
+    expect(ROW_STEPS.map((n) => formatRowSize(rowSize(n, 0.01)))).toEqual([
+      "$0.01", "$0.02", "$0.05", "$0.1", "$0.25", "$0.5", "$1", "$2.5", "$5", "$10",
+    ]);
   });
 });
 
@@ -49,11 +59,22 @@ describe("mergeLevels", () => {
   it("keeps $1 levels as they are", () => {
     expect(mergeLevels([level(97001, 1, 2), level(97000, 3, 4)], 1)).toEqual([level(97000, 3, 4), level(97001, 1, 2)]);
   });
+
+  it("merges cent levels into rows without float drift", () => {
+    // SOLUSDT's $0.01 levels: 150.23 / 0.01 is 15022.999999999998 in floats, still the 150.23 row at $0.01.
+    const levels = [level(150.23, 1, 0), level(150.24, 0, 1), level(150.29, 2, 2), level(150.3, 1, 1)];
+    expect(mergeLevels(levels, 0.01)).toEqual(levels);
+    expect(mergeLevels(levels, 0.05)).toEqual([level(150.2, 1, 1), level(150.25, 2, 2), level(150.3, 1, 1)]);
+  });
 });
 
 describe("combineLevels", () => {
   it("sums several minutes level by level", () => {
-    expect(combineLevels([[level(100, 1, 0), level(101, 0, 1)], [level(101, 2, 2)]])).toEqual([
+    expect(combineLevels([[level(100.1, 0, 1)], [level(100.1, 2, 2), level(100.2, 1, 0)]], 0.1)).toEqual([
+      level(100.1, 2, 3),
+      level(100.2, 1, 0),
+    ]);
+    expect(combineLevels([[level(100, 1, 0), level(101, 0, 1)], [level(101, 2, 2)]], 1)).toEqual([
       level(100, 1, 0),
       level(101, 2, 3),
     ]);
@@ -69,8 +90,15 @@ describe("pickRowSize", () => {
     expect(pickRowSize(null)).toBeNull();
   });
 
-  it("uses a fixed size from the settings as it is", () => {
+  it("uses a fixed size from the settings, in the symbol's steps", () => {
     expect(pickRowSize(0.001, 25)).toBe(25);
+    expect(pickRowSize(0.001, 25, 0.01)).toBe(0.25);
+  });
+
+  it("picks among multiples of the symbol's step", () => {
+    expect(pickRowSize(MIN_ROW_PX * 100, "auto", 0.01)).toBe(0.01); // 14 px a cent
+    expect(pickRowSize(300, "auto", 0.01)).toBe(0.05); // 3 px a cent: 5 cents are 15 px
+    expect(pickRowSize(0.1, "auto", 0.01)).toBeNull(); // even $10 rows are 1 px
   });
 });
 

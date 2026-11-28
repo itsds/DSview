@@ -16,9 +16,9 @@
  *    chart is further out, so it shows at once, with a narrower right
  *    margin (the chart's own is in bars, mostly empty at this width).
  *  - **Row size.** The setting's fixed size, or on "auto" the smallest of
- *    levels.js's ROW_SIZES whose rows are MIN_ROW_PX tall at the price
- *    scale's current zoom (kickoff decision 3: stored at $1, merged for
- *    display).
+ *    levels.js's ROW_STEPS whose rows are MIN_ROW_PX tall at the price
+ *    scale's current zoom (Phase 3's kickoff decision 3: stored at the
+ *    symbol's step, merged for display).
  *  - **Data.** The bars on screen, from a FootprintStore.js. Any it lacks
  *    at that row size are fetched over REST in one request a little after
  *    the chart settles (scrolling and zooming fire many updates), so only
@@ -38,7 +38,7 @@ import { fetchFootprint } from "../api/footprint.js";
 import { timeframeSeconds } from "../lib/timeframes.js";
 import { FootprintLayer } from "./FootprintLayer.js";
 import { createFootprintStore } from "./FootprintStore.js";
-import { FOOTPRINT_PRICE_STEP, pickRowSize } from "./levels.js";
+import { pickRowSize } from "./levels.js";
 
 export const MIN_BAR_SPACING_PX = 48;
 export const FOOTPRINT_BAR_SPACING_PX = 72;
@@ -48,10 +48,11 @@ const RETRY_AFTER_MS = 10_000;
 const MAX_BARS_PER_REQUEST = 500; // backend/routers/footprint.py's MAX_BARS
 
 export class FootprintManager {
-  constructor({ chart, candleSeries, symbol, timeframe, theme, onStatus, pipeline }) {
+  constructor({ chart, candleSeries, symbol, step = 1, timeframe, theme, onStatus, pipeline }) {
     this._chart = chart;
     this._series = candleSeries;
     this._symbol = symbol;
+    this._step = step; // the symbol's footprint step (GET /symbols): how far apart its stored levels are
     this._pipeline = pipeline; // whose footprint (lib/pipelines.js); live's when undefined
     this._timeframe = timeframe;
     this._barSeconds = timeframeSeconds(timeframe);
@@ -59,7 +60,7 @@ export class FootprintManager {
     this._enabled = false;
     this._rowSetting = "auto";
     this._status = null;
-    this._store = createFootprintStore(this._barSeconds);
+    this._store = createFootprintStore(this._barSeconds, step);
     this._pending = new Set(); // `${rowSize}:${time}` being fetched
     this._failedUntil = 0; // after a failed fetch, wait before the next
     this._seeding = new Set();
@@ -89,13 +90,13 @@ export class FootprintManager {
     this._layer.requestUpdate();
   }
 
-  /** "auto", or a row size in dollars. */
+  /** "auto", or a row size as a number of the symbol's steps. */
   setRowSize(setting) {
     this._rowSetting = setting;
     this._layer.requestUpdate();
   }
 
-  /** A live minute from /ws/footprint: { time, levels } at $1. */
+  /** A live minute from /ws/footprint: { time, levels } at the symbol's step. */
   addLive({ time, levels }) {
     if (!this._enabled) return;
     const unseeded = this._store.addLiveMinute(time, levels);
@@ -110,7 +111,7 @@ export class FootprintManager {
   }
 
   _resetData() {
-    this._store = createFootprintStore(this._barSeconds);
+    this._store = createFootprintStore(this._barSeconds, this._step);
     this._pending.clear();
     this._seeding.clear();
     this._wanted = null;
@@ -143,9 +144,9 @@ export class FootprintManager {
     }
 
     const y0 = this._series.priceToCoordinate(first.close);
-    const y1 = this._series.priceToCoordinate(first.close + FOOTPRINT_PRICE_STEP);
-    const pixelsPerDollar = y0 === null || y1 === null ? null : Math.abs(y0 - y1) / FOOTPRINT_PRICE_STEP;
-    const rowSize = pickRowSize(pixelsPerDollar, this._rowSetting);
+    const y1 = this._series.priceToCoordinate(first.close + this._step);
+    const pixelsPerDollar = y0 === null || y1 === null ? null : Math.abs(y0 - y1) / this._step;
+    const rowSize = pickRowSize(pixelsPerDollar, this._rowSetting, this._step);
     if (rowSize === null) {
       this._setStatus({ state: "price", rowSize: null });
       return null;
@@ -220,7 +221,7 @@ export class FootprintManager {
       timeframe: "1m",
       start: bar,
       end: bar + this._barSeconds,
-      rowSize: FOOTPRINT_PRICE_STEP,
+      rowSize: this._step,
       pipeline: this._pipeline,
     })
       .then((minutes) => {

@@ -15,16 +15,26 @@
  * Author: @DS
  */
 
-// Must match config/settings.py's FOOTPRINT_PRICE_STEP and
-// FOOTPRINT_TIMEFRAMES (a Vitest test checks): footprint_1m stores levels
-// this far apart, on these timeframes.
-export const FOOTPRINT_PRICE_STEP = 1;
+// Must match config/settings.py's FOOTPRINT_TIMEFRAMES (a Vitest test
+// checks): the timeframes the footprint is served on. How far apart a
+// symbol's stored levels are, its step, comes from GET /symbols
+// (Phase 5a: BTCUSDT $1, ETHUSDT $0.10, SOLUSDT $0.01).
 export const FOOTPRINT_TIMEFRAMES = ["1m", "5m", "15m", "1h"];
 
-// Row sizes the automatic choice picks from, in dollars (each a multiple of
-// the step), and the manual choices in the footprint's settings
-// (TradingView's "ticks per row").
-export const ROW_SIZES = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
+// Row sizes the automatic choice picks from, as numbers of the symbol's
+// steps, and the manual choices in the footprint's settings (TradingView's
+// "ticks per row"): with BTCUSDT's $1 step, $1, $2, $5 ... $1000.
+export const ROW_STEPS = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
+
+/** `steps` of a symbol's `step`, in dollars, without float drift (5 × 0.01 is 0.05, not 0.05000000000000001). */
+export function rowSize(steps, step) {
+  return Math.round(steps * step * 1e8) / 1e8;
+}
+
+/** A row size as the chart writes it: $5, $0.05. */
+export function formatRowSize(size) {
+  return "$" + String(size);
+}
 
 // A row needs this many pixels to be told apart; with fewer even at the
 // largest size, the footprint isn't drawn.
@@ -62,20 +72,21 @@ export function mergeLevels(levels, size) {
   return [...rows.values()].sort((a, b) => a.price - b.price);
 }
 
-/** Several minutes' levels (each a list) summed level by level, prices ascending. */
-export function combineLevels(lists) {
-  return mergeLevels(lists.flat(), FOOTPRINT_PRICE_STEP);
+/** Several minutes' levels (each a list, `step` apart) summed level by level, prices ascending. */
+export function combineLevels(lists, step) {
+  return mergeLevels(lists.flat(), step);
 }
 
 /**
- * The row size to draw at: `manual` when it's a number, otherwise the
- * smallest of ROW_SIZES whose rows are at least MIN_ROW_PX tall at
- * `pixelsPerDollar`. Null if even the largest is too thin.
+ * The row size to draw at, in dollars: `manual` steps when it's a number,
+ * otherwise the smallest of ROW_STEPS whose rows are at least MIN_ROW_PX
+ * tall at `pixelsPerDollar`. Null if even the largest is too thin.
  */
-export function pickRowSize(pixelsPerDollar, manual = "auto") {
-  if (typeof manual === "number") return manual;
+export function pickRowSize(pixelsPerDollar, manual = "auto", step = 1) {
+  if (typeof manual === "number") return rowSize(manual, step);
   if (!(pixelsPerDollar > 0)) return null;
-  return ROW_SIZES.find((size) => size * pixelsPerDollar >= MIN_ROW_PX) ?? null;
+  const steps = ROW_STEPS.find((n) => rowSize(n, step) * pixelsPerDollar >= MIN_ROW_PX);
+  return steps === undefined ? null : rowSize(steps, step);
 }
 
 /**

@@ -54,3 +54,15 @@ describe("live minutes", () => {
     expect(store.bar(T, 5)).toEqual([level(100, 5, 6)]);
   });
 });
+
+describe("a symbol's own step", () => {
+  it("adds live minutes up at it and merges them into rows of its multiples", () => {
+    const store = createFootprintStore(300, 0.1); // ETHUSDT's $0.10
+    store.seed(T, []);
+    store.addLiveMinute(T, [level(3512.4, 1, 0), level(3512.5, 0, 2)]);
+    store.addLiveMinute(T + 60, [level(3512.4, 2, 1), level(3512.7, 1, 1)]);
+    expect(store.bar(T, 0.1)).toEqual([level(3512.4, 3, 1), level(3512.5, 0, 2), level(3512.7, 1, 1)]);
+    expect(store.bar(T, 0.5)).toEqual([level(3512, 3, 1), level(3512.5, 1, 3)]);
+  });
+});
+

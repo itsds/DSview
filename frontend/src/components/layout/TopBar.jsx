@@ -18,7 +18,15 @@ import ChartTypeButton from "./ChartTypeButton.jsx";
 import styles from "./TopBar.module.css";
 import ToolbarButton, { ToolbarDivider } from "./ToolbarButton.jsx";
 
-export default function TopBar({ symbol, timeframe, onTimeframeChange, onIndicatorsClick, chartSettings, replay }) {
+export default function TopBar({
+  symbol,
+  timeframe,
+  onTimeframeChange,
+  onIndicatorsClick,
+  chartSettings,
+  footprintStep = 1,
+  replay,
+}) {
   return (
     <header className={styles.bar}>
       <span className={styles.brand}>
@@ -42,6 +50,7 @@ export default function TopBar({ symbol, timeframe, onTimeframeChange, onIndicat
       <ChartTypeButton
         chartType={chartSettings.chartType}
         footprintRows={chartSettings.footprintRows}
+        footprintStep={footprintStep}
         timeframe={timeframe}
         onChartTypeChange={chartSettings.setChartType}
         onFootprintRowsChange={chartSettings.setFootprintRows}
