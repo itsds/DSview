@@ -41,7 +41,10 @@ Strategy Tester under the chart shows them, with the trades marked on the
 chart. Binance Futures' four long/short ratios for the perpetual are
 polled every 5 minutes (a first start fetches the 30 days Binance keeps),
 stored in Postgres and shown as four indicators in panes of their own,
-live and on history. All hardcoded
+live and on history. BTCUSDT, ETHUSDT and SOLUSDT all flow, each with its
+own price decimals, footprint step and whale threshold from one catalogue
+in `config/settings.py`, and the watchlist switches the chart between
+them. All hardcoded
 config lives in `config/settings.py`. `./scripts/test.sh` runs a pytest
 suite over real Kafka, Redis and Postgres plus the frontend's Vitest
 tests, and GitHub Actions runs it on every push.
@@ -775,28 +778,81 @@ Split at kickoff into 5a (more Binance symbols), 5b (more exchanges) and
 
 ### Phase 5a — more Binance symbols
 
-- [ ] Instrument catalogue: `INSTRUMENTS`, per-symbol whale thresholds,
+- [x] Instrument catalogue: `INSTRUMENTS`, per-symbol whale thresholds,
       `SYMBOLS` defaulting to all three (`config/settings.py`).
-- [ ] Footprint step per symbol: the live and Gold footprint
+- [x] Footprint step per symbol: the live and Gold footprint
       (`streaming/footprint_windowing.py`), the backfill
       (`backfill/footprint_rows.py`), backtests
       (`backtest/lake_history.py`), the backend's footprint routes and the
       chart's footprint and volume profiles.
-- [ ] Per-symbol whale thresholds in the whale detector.
-- [ ] Silver: deduplicate on `(exchange, symbol, trade_id)`, not `trade_id`
+- [x] Per-symbol whale thresholds in the whale detector.
+- [x] Silver: deduplicate on `(exchange, symbol, trade_id)`, not `trade_id`
       alone (`streaming/jobs/storage_writer.py`). Binance numbers trades
       per symbol, so once a second symbol flows, two trades can share an
       id and Silver would drop one. Found in Phase 1; harmless while
       BTCUSDT was the only symbol.
-- [ ] `GET /symbols`: the catalogue for the frontend.
-- [ ] Symbol switcher and a multi-row watchlist (`App.jsx` hardcodes
-      `BTCUSDT` today).
-- [ ] Price formatting from each symbol's decimals (TODO in `Legend.jsx`).
+- [x] `GET /symbols`: the catalogue for the frontend.
+- [x] Symbol switcher and a multi-row watchlist (`App.jsx` hardcoded
+      `BTCUSDT` before).
+- [x] Price formatting from each symbol's decimals (TODO in `Legend.jsx`).
+- [x] Whale repeats keyed on `(exchange, symbol, trade_id)` in the right
+      panel and the Telegram bot (found while building: the same id in two
+      symbols is two trades).
 
 **Done when:** three symbols flow at once, each with its own candles,
 EMAs, footprint, whales and ratios; switching symbols in the UI works end
 to end (chart, indicators, footprint, volume profiles, ratios, whales,
 replay, Strategy Tester).
+
+**Choices made while building** (inside the kickoff decisions; easy to
+change if you'd rather they went another way):
+
+- **An unlisted symbol isn't refused**: it gets BTCUSDT's $1 step and 2
+  decimals, what every symbol had before, and ingestion logs a warning
+  at start. Refusing would have stopped every test (each uses a symbol of
+  its own) and any quick `DSVIEW_SYMBOLS` experiment.
+- **Silver's dedup also stopped growing**: `dropDuplicates()` had no
+  event-time column among its keys, so its state kept every trade id
+  since the checkpoint began. `dropDuplicatesWithinWatermark()` lets them
+  go. The state's schema changed, so Silver starts afresh once (laptop
+  checklist below); nothing reads Silver yet.
+- **Spark's footprint division keeps 10 decimals**: the step is cast to
+  `decimal(18, 8)` before dividing, where `(38, 18)` by `(38, 18)` kept
+  only 6, enough to round a price a hair below a level up onto it.
+- **The watchlist's prices are always live's**, a replay or not, as
+  TradingView's watchlist stays real-time during its bar replay; the
+  chart and the whale list follow the replay as before. Its change is
+  since the UTC day's open, from the newest 1D bar.
+- **`GET /symbols` is cached in localStorage**, so a reload has the list,
+  the decimals and the step before the backend answers; the chart
+  remounts if they arrive different.
+- **The fake Binance prices BTCUSDT, ETHUSDT and SOLUSDT near their real
+  levels** (97,000, 3,500, 180), so a dev-style stack on it shows each
+  symbol's decimals and footprint step as they'll look live.
+
+Met in the cloud container, on a dev-style stack (Kafka, Redis, Postgres,
+the three Spark jobs, every Python service, the backend and Vite) against
+the fake Binance, with synthetic live trades for all three symbols
+through ingestion's real producer (sharing one trade-id range, as
+Binance's can overlap): the backfill filled 30 days of candles and 3 days
+of aggTrades for all three in 6 s, `footprint_1m` holding whole dollars
+for BTCUSDT, tenths for ETHUSDT and cents for SOLUSDT, as did the live
+footprint. The whale detector flagged a $27K SOLUSDT trade and passed a
+$21.6K one, under SOLUSDT's $25K; ETHUSDT's at $56K, BTCUSDT's at $116K.
+Silver kept every symbol's trades (518 each) where `trade_id` alone would
+have kept one in three. `GET /footprint/SOLUSDT` answered at $0.01 rows and
+refused `row_size=0.005` (422); an ETHUSDT profile picked $0.30 rows. A
+SOLUSDT replay of ten minutes of aggTrades matched Binance's klines on all
+ten; a SOLUSDT backtest's EMAs equalled Spark's on 737 of 737 1h bars.
+Chromium: the watchlist's three rows live with their day change; a click
+on SOLUSDT put it on the chart at its decimals, remembered across a
+reload; its footprint drew $0.01 rows and the row menu offered $0.01 to
+$10; ETHUSDT's 5m footprint chose $0.20 rows; the whale panel listed each
+symbol's threshold; SOLUSDT's Strategy Tester run and long/short pane
+showed; no page errors. The suite adds 17 Python tests and 17 Vitest
+tests; all 410 and 117 pass. Left for the laptop: the same on live Binance,
+which settles whether the thresholds and steps suit the real markets
+(how many whales an hour each symbol gives; how many rows a minute spans).
 
 ### Phase 5b — more exchanges
 
