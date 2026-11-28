@@ -9,7 +9,7 @@ Keep it current: tick a task when its commit lands, update the phase table
 when a phase is merged, and change the matching node's `status` in
 `docs/architecture.html` as each stage is built.
 
-Last updated: 2026-11-27
+Last updated: 2026-11-28
 
 ## Where things stand
 
@@ -84,14 +84,16 @@ then confirmed on the laptop for what only the laptop has.
 | 3b | Volume footprint | L | Done |
 | 4a | Replay | L | Done |
 | 4b | Backtest | M | Done |
-| 4c | Long/short ratio | M | In progress |
-| 5 | More markets | L | Not started |
+| 4c | Long/short ratio | M | Done |
+| 5a | More Binance symbols | M | In progress |
+| 5b | More exchanges | M | Not started |
+| 5c | Gold | M | Not started |
 | 6 | Production readiness | L | Not started |
 | 7 | Stretch and future | XL | Not started |
 
 CLAUDE.md roadmap items map to phases as: item 1 (whale tracking) → 1,
 item 2 (indicators) → 2, item 3 (footprint) → 3a and 3b, item 4 (backtest, replay,
-long/short) → 4a, 4b and 4c, items 5–6 (order book, AI layer) → 7. The diagram's
+long/short) → 4a, 4b and 4c, the gold extension (Repo & code conventions) → 5c, items 5–6 (order book, AI layer) → 7. The diagram's
 "step 4" backfill lands in Phase 3a, because the footprint needs history to
 show anything useful; its replay and backtest nodes land in Phases 4a and 4b.
 
@@ -724,25 +726,101 @@ publishes a period.
 
 ## Phase 5 — more markets
 
-- [ ] Coinbase Advanced Trade and Kraken WS v2 adapters (subclasses of
-      `BaseExchangeClient`).
-- [ ] Symbol switcher and a multi-row watchlist (`App.jsx` hardcodes
-      `BTCUSDT` today).
-- [ ] Per-asset feature flags; gold (XAU-USD), with footprint and whale
-      detection off.
-- [ ] Per-symbol whale thresholds.
+Split at kickoff into 5a (more Binance symbols), 5b (more exchanges) and
+5c (gold), each its own branch, pull request and laptop check, as Phases
+3 and 4 were. 5b and 5c build on 5a's symbol catalogue and switcher.
+
+**Kickoff decisions** (made 2026-11-28):
+
+1. **ETHUSDT and SOLUSDT join BTCUSDT**, all Binance spot, each with
+   everything BTCUSDT has: trades, candles, EMAs, footprint, whales,
+   long/short ratios and a year of backfill.
+2. **Gold is Binance Futures' XAUUSDT perpetual**, one of the TradFi
+   perpetuals Binance listed in January 2026 (through Nest Exchange, its
+   ADGM-regulated affiliate), not spot XAU-USD from a forex data vendor.
+   Its trades carry the taker side, so gold can keep the footprint and
+   whale detection that CLAUDE.md's original plan turned off for spot
+   gold (an OTC market, quotes only). Its price is the perpetual's, which
+   tracks spot gold closely but isn't spot.
+3. **Every exchange's market is its own instrument.** Coinbase's BTC-USD
+   and Kraken's markets each get their own watchlist entry, candles,
+   footprint and whales, never merged with Binance's.
+
+**Choices made at kickoff** (inside the decisions; easy to change):
+
+- **One instrument catalogue**, `INSTRUMENTS` in `config/settings.py`:
+  per symbol its exchange, base and quote, price decimals (Binance's tick
+  size) and footprint step. `SYMBOLS` may only name catalogued symbols.
+  The frontend reads the catalogue from a new `GET /symbols`, so there is
+  no second copy to keep in step.
+- **A footprint step per symbol**, at roughly the same share of its
+  price: BTCUSDT $1 (unchanged, so the stored footprint stays valid),
+  ETHUSDT $0.10, SOLUSDT $0.01 (its tick size). Row sizes are multiples of
+  the step (1, 2, 5 … 1000 steps), and the footprint's saved row setting
+  becomes a number of steps, which on BTCUSDT is the dollars it was. A
+  symbol's step never changes once it has footprint stored.
+- **Whale thresholds per symbol**: BTCUSDT $100K, ETHUSDT $50K, SOLUSDT
+  $25K, overridden by `DSVIEW_WHALE_THRESHOLDS_USD`
+  (`ETHUSDT=75000,SOLUSDT=20000`); `DSVIEW_WHALE_THRESHOLD_USD` becomes
+  the threshold for a symbol without one of its own.
+- **The watchlist is the symbol switcher**: a row per symbol with its
+  last price and its change since the UTC day's open, both live; clicking
+  a row puts it on the chart, remembered across reloads. Drawings were
+  already kept per symbol; the indicator list and chart settings stay
+  shared by every symbol.
+- **Binance spot symbols keep their bare names** (`BTCUSDT`), so a year
+  of stored history keeps its keys. 5b's and 5c's markets need ids that
+  can't collide with them (Kraken also lists a BTCUSDT; a perpetual and a
+  spot market can share a name): settled when 5b starts.
+
+### Phase 5a — more Binance symbols
+
+- [ ] Instrument catalogue: `INSTRUMENTS`, per-symbol whale thresholds,
+      `SYMBOLS` defaulting to all three (`config/settings.py`).
+- [ ] Footprint step per symbol: the live and Gold footprint
+      (`streaming/footprint_windowing.py`), the backfill
+      (`backfill/footprint_rows.py`), backtests
+      (`backtest/lake_history.py`), the backend's footprint routes and the
+      chart's footprint and volume profiles.
+- [ ] Per-symbol whale thresholds in the whale detector.
 - [ ] Silver: deduplicate on `(exchange, symbol, trade_id)`, not `trade_id`
       alone (`streaming/jobs/storage_writer.py`). Binance numbers trades
       per symbol, so once a second symbol flows, two trades can share an
       id and Silver would drop one. Found in Phase 1; harmless while
-      BTCUSDT is the only symbol.
-- [ ] Price formatting from each symbol's tick size (TODO in `Legend.jsx`).
-- [ ] A timeframe query parameter on `/ws/candles` (TODO in `routers/ws.py`).
+      BTCUSDT was the only symbol.
+- [ ] `GET /symbols`: the catalogue for the frontend.
+- [ ] Symbol switcher and a multi-row watchlist (`App.jsx` hardcodes
+      `BTCUSDT` today).
+- [ ] Price formatting from each symbol's decimals (TODO in `Legend.jsx`).
 
-**Kickoff decisions:** which gold data feed to use.
+**Done when:** three symbols flow at once, each with its own candles,
+EMAs, footprint, whales and ratios; switching symbols in the UI works end
+to end (chart, indicators, footprint, volume profiles, ratios, whales,
+replay, Strategy Tester).
 
-**Done when:** two or more exchanges flow at once; switching symbols in
-the UI works end to end; gold runs with footprint and whale detection off.
+### Phase 5b — more exchanges
+
+- [ ] Instrument ids that can't collide across exchanges.
+- [ ] Coinbase Advanced Trade and Kraken WS v2 adapters (subclasses of
+      `BaseExchangeClient`).
+- [ ] Per-exchange history: what the backfill, replay and backtests do
+      for a market that isn't on Binance.
+
+**Done when:** two or more exchanges flow at once, each market on its own
+chart.
+
+### Phase 5c — gold
+
+- [ ] A Binance USDⓈ-M Futures trade adapter for XAUUSDT (Futures streams
+      are another host and format than spot's).
+- [ ] Backfill from Futures klines and aggTrades.
+- [ ] Per-asset feature flags, for whatever Binance doesn't publish for a
+      TradFi perpetual (the long/short ratios, perhaps).
+- [ ] Gold's catalogue entry: price decimals, footprint step, whale
+      threshold.
+
+**Done when:** gold runs end to end beside the crypto symbols, with every
+feature Binance's data supports for it.
 
 ## Phase 6 — production readiness
 
@@ -755,6 +833,9 @@ the UI works end to end; gold runs with footprint and whale detection off.
 - [ ] Frontend backend URLs from environment variables (TODO in
       `frontend/src/config.js`).
 - [ ] Postgres connection pool (TODO in `backend/postgres_client.py`).
+- [ ] A timeframe query parameter on `/ws/candles` (TODO in `routers/ws.py`;
+      moved from Phase 5, since nothing needs it yet: the chart rolls
+      the 1m stream up itself).
 - [ ] Chart: fill in the bars missed while the live socket was
       disconnected. Since Phase 1 it reconnects and resumes with the
       minute in progress, but minutes that closed entirely during a
