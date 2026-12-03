@@ -239,6 +239,15 @@ class SyntheticMarket:
             minute += MINUTE_MS
 
 
+class _Server(ThreadingHTTPServer):
+    # socketserver listens with a backlog of 5, and every request here is a new
+    # connection (HTTP/1.0). A client opening more at once (the Futures poller's
+    # eight followers, the backfill's concurrent days) can overflow it: the kernel
+    # drops the connection attempt and the client only tries again a second later,
+    # which failed a poller test now and then.
+    request_queue_size = 128
+
+
 @dataclass
 class FakeBinance:
     market: SyntheticMarket = field(default_factory=SyntheticMarket)
@@ -284,7 +293,7 @@ class FakeBinance:
             def log_message(self, *args) -> None:
                 pass  # quiet
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self._server = _Server(("127.0.0.1", self.port), Handler)
         threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         return self
 
