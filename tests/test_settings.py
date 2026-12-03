@@ -104,17 +104,54 @@ def test_every_default_symbol_is_catalogued_with_a_step_and_a_threshold():
     assert settings.uncatalogued(settings.SYMBOLS) == []
     for symbol in settings.SYMBOLS:
         listed = settings.INSTRUMENTS[symbol]
-        assert listed.symbol == symbol and listed.exchange == "binance"
+        assert listed.symbol == symbol
         assert listed.footprint_step > 0
         assert symbol in settings.WHALE_THRESHOLDS_USD
     # BTCUSDT's step is the $1 its stored footprint was written at.
     assert settings.footprint_step("BTCUSDT") == Decimal("1")
 
 
+def test_market_ids_cannot_collide_across_exchanges():
+    # Phase 5b's kickoff decision 1: Binance's bare names, everyone else's
+    # EXCHANGE_BASEQUOTE, so a Kraken BTCUSDT could never take Binance's id.
+    for symbol, listed in settings.INSTRUMENTS.items():
+        if listed.exchange == "binance":
+            assert "_" not in symbol and listed.native_symbol == symbol
+        else:
+            assert symbol == f"{listed.exchange.upper()}_{listed.base}{listed.quote}"
+            assert listed.native_symbol != symbol
+        assert len(symbol) <= 20  # every table's symbol column is VARCHAR(20)
+    assert {listed.exchange for listed in settings.INSTRUMENTS.values()} == {"binance", "coinbase", "kraken"}
+
+
+def test_each_coin_keeps_binances_step_and_threshold_on_every_exchange():
+    from decimal import Decimal
+
+    for exchange in ("COINBASE", "KRAKEN"):
+        for coin, step in (("BTC", Decimal("1")), ("ETH", Decimal("0.1")), ("SOL", Decimal("0.01"))):
+            listed = settings.INSTRUMENTS[f"{exchange}_{coin}USD"]
+            assert listed.footprint_step == step == settings.footprint_step(f"{coin}USDT")
+            assert settings.whale_threshold_usd(listed.symbol) == settings.whale_threshold_usd(f"{coin}USDT")
+            assert listed.ratios_from == f"{coin}USDT"
+            assert listed.display_name == f"{coin}USD"
+    assert settings.INSTRUMENTS["KRAKEN_BTCUSD"].price_decimals == 1  # Kraken's BTC/USD tick is $0.10
+    assert settings.INSTRUMENTS["COINBASE_BTCUSD"].native_symbol == "BTC-USD"
+    assert settings.INSTRUMENTS["KRAKEN_BTCUSD"].native_symbol == "BTC/USD"
+
+
+def test_markets_are_grouped_by_exchange_and_perpetuals_polled_once():
+    symbols = ["BTCUSDT", "COINBASE_BTCUSD", "KRAKEN_ETHUSD", "T0NOTLISTEDUSDT", "KRAKEN_BTCUSD"]
+    assert settings.symbols_on("binance", symbols) == ["BTCUSDT", "T0NOTLISTEDUSDT"]
+    assert settings.symbols_on("coinbase", symbols) == ["COINBASE_BTCUSD"]
+    assert settings.symbols_on("kraken", symbols) == ["KRAKEN_ETHUSD", "KRAKEN_BTCUSD"]
+    assert settings.ratio_symbols(symbols) == ["BTCUSDT", "ETHUSDT", "T0NOTLISTEDUSDT"]
+
+
 def test_an_unlisted_symbol_gets_the_defaults_btcusdt_always_had():
     unlisted = settings.instrument("T0NOTLISTEDUSDT")
     assert unlisted.footprint_step == settings.DEFAULT_FOOTPRINT_PRICE_STEP == settings.footprint_step("BTCUSDT")
     assert unlisted.price_decimals == 2
+    assert unlisted.exchange == "binance" and unlisted.native_symbol == unlisted.ratios_from == "T0NOTLISTEDUSDT"
     assert settings.whale_threshold_usd("T0NOTLISTEDUSDT") == settings.WHALE_THRESHOLD_USD
     assert settings.uncatalogued(["BTCUSDT", "T0NOTLISTEDUSDT"]) == ["T0NOTLISTEDUSDT"]
 

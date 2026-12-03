@@ -18,7 +18,7 @@ import logging
 import signal
 from typing import List
 
-from config.settings import KAFKA_BOOTSTRAP_SERVERS, PIPELINE, SYMBOLS, uncatalogued
+from config.settings import KAFKA_BOOTSTRAP_SERVERS, PIPELINE, SYMBOLS, symbols_on, uncatalogued
 
 from base_client import BaseExchangeClient
 from binance_client import BinanceClient
@@ -46,7 +46,7 @@ async def run() -> None:
         await producer.send(event)
 
     clients: List[BaseExchangeClient] = [
-        BinanceClient(symbols=SYMBOLS, on_event=on_event),
+        BinanceClient(symbols=symbols_on("binance", SYMBOLS), on_event=on_event),
         # Coinbase/Kraken clients get added here once their adapters exist —
         # base_client.py's contract means no other file needs to change.
     ]

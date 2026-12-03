@@ -2,7 +2,9 @@
 futures_main.py
 
 The Futures poller's entrypoint (Phase 4c): Binance Futures' four
-long/short ratios for every SYMBOLS entry's USDⓈ-M perpetual, every 5
+long/short ratios for the USDⓈ-M perpetual of every SYMBOLS entry's coin
+(the market's own on Binance, its coin's USDT one for a Coinbase or Kraken
+market: config/settings.py's ratio_symbols(), each once), every 5
 minutes, onto `market.futures.ratios` (FUTURES_RATIOS_TOPIC) through the
 same MarketDataProducer the trade stream uses, keyed by symbol;
 streaming/jobs/futures_ratios.py takes them to Postgres and Redis.
@@ -35,7 +37,7 @@ import signal
 import sys
 from typing import List, Optional
 
-from config.settings import FUTURES_RATIO_KINDS, FUTURES_RATIOS_TOPIC, KAFKA_BOOTSTRAP_SERVERS, PIPELINE, SYMBOLS
+from config.settings import FUTURES_RATIO_KINDS, FUTURES_RATIOS_TOPIC, KAFKA_BOOTSTRAP_SERVERS, PIPELINE, SYMBOLS, ratio_symbols
 
 from binance_futures_rest import BinanceFuturesClient
 from futures_poller import HISTORY_DAYS, FuturesRatioPoller
@@ -71,10 +73,11 @@ async def run(refetch_days: Optional[float] = None) -> int:
     producer = MarketDataProducer(bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS, client_id="dsview-futures-poller")
     await producer.start()
     client = BinanceFuturesClient()
+    perpetuals = ratio_symbols(SYMBOLS)
     try:
         resume_from = {}
         if refetch_days is None:
-            wanted = [(symbol, kind) for symbol in SYMBOLS for kind in FUTURES_RATIO_KINDS]
+            wanted = [(symbol, kind) for symbol in perpetuals for kind in FUTURES_RATIO_KINDS]
             resume_from = await newest_periods(wanted)
             logger.info(
                 "Resuming %d of %d ratios from '%s'; the rest start %d days back",
@@ -84,7 +87,7 @@ async def run(refetch_days: Optional[float] = None) -> int:
                 HISTORY_DAYS,
             )
         poller = FuturesRatioPoller(
-            client, SYMBOLS, on_ratios=producer.send_batch, resume_from=resume_from, refetch_days=refetch_days
+            client, perpetuals, on_ratios=producer.send_batch, resume_from=resume_from, refetch_days=refetch_days
         )
 
         stop_event = asyncio.Event()
