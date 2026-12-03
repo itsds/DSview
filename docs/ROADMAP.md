@@ -9,7 +9,7 @@ Keep it current: tick a task when its commit lands, update the phase table
 when a phase is merged, and change the matching node's `status` in
 `docs/architecture.html` as each stage is built.
 
-Last updated: 2026-11-28
+Last updated: 2026-12-03
 
 ## Where things stand
 
@@ -88,7 +88,7 @@ then confirmed on the laptop for what only the laptop has.
 | 4a | Replay | L | Done |
 | 4b | Backtest | M | Done |
 | 4c | Long/short ratio | M | Done |
-| 5a | More Binance symbols | M | In progress |
+| 5a | More Binance symbols | M | Done |
 | 5b | More exchanges | M | Not started |
 | 5c | Gold | M | Not started |
 | 6 | Production readiness | L | Not started |
