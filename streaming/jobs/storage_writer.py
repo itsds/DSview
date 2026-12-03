@@ -15,10 +15,19 @@ candle_aggregator.py, ingestion, and Redpanda alongside this.
   the shared parser avoids a second hand-rolled parsing path for a
   "more raw" version that ingestion's own pydantic validation already
   makes unnecessary.
-- **Silver**: Bronze, deduplicated by trade_id within the watermark
-  window. Ingestion's pydantic validation already guarantees well-formed
-  data, so Silver's only real job here is dedup + a queryable, compacted
-  layout.
+- **Silver**: Bronze, deduplicated on (exchange, symbol, trade_id)
+  within the watermark window: an exchange numbers trades per symbol, so
+  two symbols' trades can share an id (Phase 5a; trade_id alone, before,
+  dropped one of them). dropDuplicatesWithinWatermark(), not
+  dropDuplicates(): with no event-time column among its keys,
+  dropDuplicates() keeps every key it has ever seen in its state, so the
+  state grew with every trade since the checkpoint began. Changing the
+  key changed the state's schema: an older checkpoint fails the query at
+  start, and Silver is rebuilt by deleting both `_checkpoints/silver` and
+  `silver/` (the file sink's own log in there would otherwise skip the new
+  query's first batches as already written). Nothing reads Silver yet.
+  Ingestion's pydantic validation already guarantees well-formed data, so
+  Silver's only real job here is dedup + a queryable, compacted layout.
 - **Gold**: the same tumbling-window OHLCV aggregation
   candle_aggregator.py computes (candle_windowing.build_candles()), but
   in outputMode("append") instead of "update" — append mode only emits a
@@ -76,6 +85,7 @@ from spark_session import get_spark_session
 from trades_source import read_trades_stream
 
 DEDUP_WATERMARK_DELAY = "10 seconds"
+SILVER_DEDUP_KEYS = ("exchange", "symbol", "trade_id")
 
 
 def _start_parquet_stream(df, data_root: str, name: str, output_mode: str, partition_by: Sequence[str] = ("symbol",)):
@@ -108,8 +118,8 @@ def start_storage_queries(spark, data_root: str = DATA_ROOT) -> List["pyspark.sq
     bronze_trades = read_trades_stream(spark)
     bronze_query = _start_parquet_stream(bronze_trades, data_root, "bronze/trades", "append")
 
-    silver_trades = bronze_trades.withWatermark("event_time", DEDUP_WATERMARK_DELAY).dropDuplicates(
-        ["trade_id"]
+    silver_trades = bronze_trades.withWatermark("event_time", DEDUP_WATERMARK_DELAY).dropDuplicatesWithinWatermark(
+        list(SILVER_DEDUP_KEYS)
     )
     silver_query = _start_parquet_stream(silver_trades, data_root, "silver/trades", "append")
 

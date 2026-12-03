@@ -113,7 +113,7 @@ def test_end_defaults_to_now(client, pg, symbol):
         {"timeframe": "2m"},
         {"row_size": "0"},
         {"row_size": "-5"},
-        {"row_size": "1.5"},  # not a multiple of the $1 step
+        {"row_size": "1.5"},  # not a multiple of the $1 step (an unlisted symbol's)
         {"row_size": "abc"},
         {"row_size": "NaN"},
         {"end": _iso(-1)},  # before start
@@ -153,6 +153,48 @@ def test_a_profile_can_fix_its_row_size_and_says_how_much_of_the_range_it_covers
 def test_a_profile_of_a_range_without_footprint_is_empty(client, ten_minutes, symbol):
     profile = client.get(f"/footprint/{symbol}/profile", params={"start": _iso(60), "end": _iso(90)}).json()
     assert profile["levels"] == [] and profile["first_minute"] is None and profile["last_minute"] is None
+
+
+# --- a symbol's own step (Phase 5a) --------------------------------------------
+
+
+@pytest.fixture
+def cent_step(monkeypatch, symbol):
+    """The test's symbol catalogued with SOLUSDT's $0.01 step."""
+    from config import settings
+
+    monkeypatch.setitem(settings.INSTRUMENTS, symbol, settings.Instrument(symbol, "binance", "T", "USDT", 2, Decimal("0.01")))
+
+
+@pytest.fixture
+def cent_levels(pg, symbol, cent_step):
+    """10:00 with three $0.01 levels: 150.21, 150.22 and 150.37, buy 1 and sell 0.5 on each."""
+    for price in ("150.21", "150.22", "150.37"):
+        pg.execute("INSERT INTO footprint_1m VALUES (%s, %s, %s, %s, %s)", (symbol, BASE, Decimal(price), 1, Decimal("0.5")))
+    yield
+    pg.execute("DELETE FROM footprint_1m WHERE symbol = %s", (symbol,))
+
+
+def test_by_default_bars_come_at_the_symbols_own_step(client, cent_levels, symbol):
+    bars = _bars(client.get(f"/footprint/{symbol}", params={"start": _iso(0), "end": _iso(1)}))
+    assert bars == [(BASE, [["150.21", "1", "0.5"], ["150.22", "1", "0.5"], ["150.37", "1", "0.5"]])]
+
+    merged = _bars(client.get(f"/footprint/{symbol}", params={"start": _iso(0), "end": _iso(1), "row_size": "0.05"}))
+    assert merged == [(BASE, [["150.2", "2", "1"], ["150.35", "1", "0.5"]])]
+
+
+def test_row_sizes_must_be_multiples_of_the_symbols_own_step(client, cent_step, symbol):
+    response = client.get(f"/footprint/{symbol}", params={"start": _iso(0), "end": _iso(1), "row_size": "0.005"})
+    assert response.status_code == 422
+    assert "footprint step, 0.01" in response.text
+    assert client.get(f"/footprint/{symbol}", params={"start": _iso(0), "end": _iso(1), "row_size": "0.03"}).status_code == 200
+
+
+def test_a_profile_picks_its_row_size_in_steps_of_the_symbols_own(client, cent_levels, symbol):
+    profile = client.get(f"/footprint/{symbol}/profile", params={"start": _iso(0), "end": _iso(1), "rows": 4}).json()
+    # 150.21 to 150.37 is 17 steps: about 4 rows means 5 steps a row.
+    assert profile["row_size"] == "0.05"
+    assert profile["levels"] == [["150.2", "2", "1"], ["150.35", "1", "0.5"]]
 
 
 # --- /ws/footprint ------------------------------------------------------------

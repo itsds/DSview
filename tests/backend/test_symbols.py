@@ -1,0 +1,30 @@
+"""Tests for GET /symbols (backend/routers/symbols.py, Phase 5a): config/settings.py's catalogue, for the chart."""
+
+from __future__ import annotations
+
+from config import settings
+
+
+def test_every_ingested_symbol_in_order_with_its_catalogue_entry(client):
+    response = client.get("/symbols")
+    assert response.status_code == 200
+    symbols = response.json()
+
+    assert [entry["symbol"] for entry in symbols] == settings.SYMBOLS
+    by_symbol = {entry["symbol"]: entry for entry in symbols}
+    assert by_symbol["BTCUSDT"] == {
+        "symbol": "BTCUSDT", "exchange": "binance", "base": "BTC", "quote": "USDT",
+        "price_decimals": 2, "footprint_step": "1", "whale_threshold_usd": "100000",
+    }
+    assert by_symbol["ETHUSDT"]["footprint_step"] == "0.1"
+    assert by_symbol["SOLUSDT"]["footprint_step"] == "0.01"
+    assert by_symbol["SOLUSDT"]["whale_threshold_usd"] == "25000"
+
+
+def test_an_uncatalogued_symbol_is_served_with_the_defaults(client, monkeypatch, symbol):
+    monkeypatch.setattr("routers.symbols.SYMBOLS", ["BTCUSDT", symbol])
+    [_, unlisted] = client.get("/symbols").json()
+    assert unlisted == {
+        "symbol": symbol, "exchange": "binance", "base": symbol, "quote": "",
+        "price_decimals": 2, "footprint_step": "1", "whale_threshold_usd": "100000",
+    }

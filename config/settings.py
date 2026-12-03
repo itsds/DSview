@@ -44,7 +44,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Dict, List, Tuple
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -67,10 +67,30 @@ def _env_list(name: str, default: List[str]) -> List[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _env_decimal_map(name: str) -> Dict[str, Decimal]:
+    """DSVIEW_<name>="A=1,B=2.5" as {"A": Decimal("1"), "B": Decimal("2.5")}; {} if unset."""
+    raw = os.environ.get(_ENV_PREFIX + name)
+    result: Dict[str, Decimal] = {}
+    for item in (raw or "").split(","):
+        if not item.strip():
+            continue
+        key, sep, value = item.partition("=")
+        try:
+            if not sep or not key.strip():
+                raise InvalidOperation
+            result[key.strip()] = Decimal(value.strip())
+        except InvalidOperation:
+            raise ValueError(f"{_ENV_PREFIX}{name}: expected SYMBOL=number pairs separated by commas, got {item!r}") from None
+    return result
+
+
 # --- Deployment settings (DSVIEW_* overridable) ------------------------------
 
-# Symbols ingestion subscribes to. DSVIEW_SYMBOLS="BTCUSDT,ETHUSDT"
-SYMBOLS: List[str] = _env_list("SYMBOLS", ["BTCUSDT"])
+# Symbols ingestion subscribes to (Phase 5a's kickoff decision 1:
+# docs/ROADMAP.md), and the ones the backfill, the Futures poller and the
+# chart's watchlist cover. Each should be in INSTRUMENTS (below), which says
+# how to show it and how wide its footprint's rows are. DSVIEW_SYMBOLS="BTCUSDT,ETHUSDT"
+SYMBOLS: List[str] = _env_list("SYMBOLS", ["BTCUSDT", "ETHUSDT", "SOLUSDT"])
 
 # Redpanda's external listener, for processes on the host (see
 # docker-compose.yml for why containers use redpanda:9093 instead).
@@ -100,8 +120,25 @@ _DATABASE_DSN: str = _env("POSTGRES_DSN", "postgresql://dsview:dsview@localhost:
 _LAKE_ROOT: str = _env("DATA_ROOT", str(REPO_ROOT / "storage" / "data"))
 
 # Notional (price x quantity, in the quote currency) at or above which
-# streaming/jobs/whale_detector.py flags a trade. DSVIEW_WHALE_THRESHOLD_USD
+# streaming/jobs/whale_detector.py flags a trade, per symbol (Phase 5a):
+# use whale_threshold_usd(). A big trade in BTC is a common one in SOL, so
+# one threshold for every symbol would flood the panel with one and starve
+# it of the other. DSVIEW_WHALE_THRESHOLDS_USD="ETHUSDT=75000,SOLUSDT=20000"
+# overrides some or all of the defaults; DSVIEW_WHALE_THRESHOLD_USD is the
+# threshold for a symbol without one of its own.
 WHALE_THRESHOLD_USD: Decimal = Decimal(_env("WHALE_THRESHOLD_USD", "100000"))
+WHALE_THRESHOLDS_USD: Dict[str, Decimal] = {
+    "BTCUSDT": Decimal("100000"),
+    "ETHUSDT": Decimal("50000"),
+    "SOLUSDT": Decimal("25000"),
+    **_env_decimal_map("WHALE_THRESHOLDS_USD"),
+}
+
+
+def whale_threshold_usd(symbol: str) -> Decimal:
+    """The notional at or over which a trade in `symbol` is a whale."""
+    return WHALE_THRESHOLDS_USD.get(symbol, WHALE_THRESHOLD_USD)
+
 
 # Browser origins allowed to call the REST API: the Vite dev server for
 # now. DSVIEW_CORS_ALLOWED_ORIGINS="https://a.example,https://b.example"
@@ -309,19 +346,78 @@ TIMEFRAMES: Dict[str, timedelta] = {
 # (ema_20, ...) and must match frontend/src/indicators/server.js.
 SERVER_EMA_LENGTHS: Tuple[int, ...] = (20, 50, 200)
 
-# The price step footprint_1m stores buy and sell volume at (Phase 3's
-# kickoff decision 3): a trade's volume counts towards the level
-# floor(price / step) * step, so with $1 a trade at 97,000.40 lands on the
-# 97,000 row. streaming/footprint_windowing.py (live) and
-# backfill/footprint_rows.py (history) both bucket by it; the backend merges
-# rows to multiples of it ($5, $10, ...) for display. Changing it means
-# emptying footprint_1m and backfilling again. Must match
-# frontend/src/footprint/levels.js.
-FOOTPRINT_PRICE_STEP: Decimal = Decimal("1")
 
-# The chart timeframes the footprint is served on (decision 4): 4h and 1D
-# stay plain candles. The volume profile tools work on every timeframe.
-# Must match frontend/src/footprint/levels.js.
+
+@dataclass(frozen=True)
+class Instrument:
+    """
+    One market DSView ingests, as everything downstream of ingestion knows
+    it (Phase 5a): `symbol` is its id in every Kafka key, Redis key,
+    Postgres row, Parquet partition and URL.
+
+    `price_decimals` is how many decimals its prices are shown with (the
+    exchange's tick size). `footprint_step` is the price step footprint_1m
+    stores its buy and sell volume at (Phase 3's kickoff decision 3, per
+    symbol since Phase 5a): a trade's volume counts towards the level
+    floor(price / step) * step, so with BTCUSDT's $1 a trade at 97,000.40
+    lands on the 97,000 row. streaming/footprint_windowing.py (live) and
+    backfill/footprint_rows.py (history) both bucket by it, the backend
+    merges rows to multiples of it for display, and the chart reads it
+    from GET /symbols. Each symbol's is about the same share of its price,
+    so a minute spans a similar number of rows on every symbol. Changing a
+    symbol's step means deleting its footprint_1m rows and backfilling
+    again: stored levels are only ever as wide as the step they were
+    written at.
+    """
+
+    symbol: str
+    exchange: str
+    base: str
+    quote: str
+    price_decimals: int
+    footprint_step: Decimal
+
+
+INSTRUMENTS: Dict[str, Instrument] = {
+    instrument.symbol: instrument
+    for instrument in (
+        Instrument("BTCUSDT", "binance", "BTC", "USDT", price_decimals=2, footprint_step=Decimal("1")),
+        Instrument("ETHUSDT", "binance", "ETH", "USDT", price_decimals=2, footprint_step=Decimal("0.1")),
+        Instrument("SOLUSDT", "binance", "SOL", "USDT", price_decimals=2, footprint_step=Decimal("0.01")),
+    )
+}
+
+# What a symbol INSTRUMENTS doesn't list gets: BTCUSDT's step and decimals,
+# which every symbol had before Phase 5a. The test suite's symbols are all
+# unlisted (a symbol per test); a real one belongs in INSTRUMENTS, which
+# ingestion's entrypoints warn about.
+DEFAULT_FOOTPRINT_PRICE_STEP: Decimal = Decimal("1")
+DEFAULT_PRICE_DECIMALS = 2
+
+
+def instrument(symbol: str) -> Instrument:
+    """`symbol`'s catalogue entry, or the defaults for a symbol INSTRUMENTS doesn't list."""
+    listed = INSTRUMENTS.get(symbol)
+    if listed is not None:
+        return listed
+    return Instrument(
+        symbol, "binance", symbol, "", price_decimals=DEFAULT_PRICE_DECIMALS, footprint_step=DEFAULT_FOOTPRINT_PRICE_STEP
+    )
+
+
+def footprint_step(symbol: str) -> Decimal:
+    """The width of `symbol`'s footprint levels: see Instrument."""
+    return instrument(symbol).footprint_step
+
+
+def uncatalogued(symbols: List[str]) -> List[str]:
+    """Which of `symbols` INSTRUMENTS doesn't list (and so get the defaults)."""
+    return [symbol for symbol in symbols if symbol not in INSTRUMENTS]
+
+
+# The chart timeframes the footprint is served on (Phase 3's decision 4):
+# 4h and 1D stay plain candles. The volume profile tools work on every
+# timeframe. Must match frontend/src/footprint/levels.js.
 FOOTPRINT_TIMEFRAMES: Tuple[str, ...] = ("1m", "5m", "15m", "1h")
 
 # The long/short ratios (Phase 4c), by the ids the topic, the Postgres rows,

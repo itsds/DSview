@@ -14,11 +14,15 @@
  * service, the top bar's Replay button picks the bar to start from, and
  * ReplayBar.jsx steers it. The bottom bar opens the Strategy Tester
  * (Phase 4b) under the chart: backtest runs from useBacktests.js, the
- * picked run's trades marked on the chart while it's open. Drawings live in a per-symbol
- * drawing store and indicators in useIndicators.js, both outliving chart
- * remounts, so they survive timeframe switches. The chart sits in an
- * ErrorBoundary so a chart error can't blank the whole page. Symbol
- * selection is still future work.
+ * picked run's trades marked on the chart while it's open. The symbol
+ * (Phase 5a) comes from GET /symbols (useSymbols.js), picked in the right
+ * panel's watchlist (useWatchlist.js prices every row live) and
+ * remembered; its catalogue entry sets the chart's price decimals and the
+ * footprint's step. Drawings live in a per-symbol drawing store and
+ * indicators in useIndicators.js, both outliving chart remounts, so they
+ * survive timeframe and symbol switches (the indicator list is shared by
+ * every symbol). The chart sits in an ErrorBoundary so a chart error
+ * can't blank the whole page.
  *
  * Author: @DS
  */
@@ -44,11 +48,13 @@ import { useChartSettings } from "./hooks/useChartSettings.js";
 import { useIndicators } from "./hooks/useIndicators.js";
 import { useLiveCandles } from "./hooks/useLiveCandles.js";
 import { useReplay } from "./hooks/useReplay.js";
+import { useSelectedSymbol, useSymbols } from "./hooks/useSymbols.js";
 import { useTimeframeCandle } from "./hooks/useTimeframeCandle.js";
+import { useWatchlist } from "./hooks/useWatchlist.js";
 import { useWhaleTrades } from "./hooks/useWhaleTrades.js";
 import { REPLAY, feedFor, replayActive } from "./lib/pipelines.js";
+import { instrumentFor } from "./lib/symbols.js";
 
-const SYMBOL = "BTCUSDT";
 const DEFAULT_TIMEFRAME = "1m";
 const TESTER_KEY = "dsview.strategyTesterOpen";
 
@@ -61,23 +67,27 @@ function savedTesterOpen() {
 }
 
 export default function App() {
+  const symbols = useSymbols();
+  const [symbol, setSymbol] = useSelectedSymbol(symbols);
+  const instrument = instrumentFor(symbols, symbol);
+  const watchlist = useWatchlist(symbols);
   const [timeframe, setTimeframe] = useState(DEFAULT_TIMEFRAME);
   const [activeTool, setActiveTool] = useState(CROSSHAIR_TOOL);
   const [magnet, setMagnet] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const drawingStore = useMemo(() => createDrawingStore(SYMBOL), []);
+  const drawingStore = useMemo(() => createDrawingStore(symbol), [symbol]);
   const indicators = useIndicators();
   const chartSettings = useChartSettings();
   const replay = useReplay();
   const [pickingReplayStart, setPickingReplayStart] = useState(false);
-  const feed = feedFor(replay.status, SYMBOL);
-  const history = useCandleHistory(SYMBOL, timeframe, feed);
-  const minuteCandle = useLiveCandles(SYMBOL, feed);
-  const candle = useTimeframeCandle(SYMBOL, timeframe, minuteCandle, feed);
+  const feed = feedFor(replay.status, symbol);
+  const history = useCandleHistory(symbol, timeframe, feed);
+  const minuteCandle = useLiveCandles(symbol, feed);
+  const candle = useTimeframeCandle(symbol, timeframe, minuteCandle, feed);
   const whales = useWhaleTrades(feed);
   const [testerOpen, setTesterOpen] = useState(savedTesterOpen);
-  const backtests = useBacktests(SYMBOL, testerOpen);
+  const backtests = useBacktests(symbol, testerOpen);
   const backtestTrades = testerOpen && backtests.showTrades ? backtests.trades : null;
 
   useEffect(() => {
@@ -91,10 +101,13 @@ export default function App() {
   // The chart hands the clicked bar's time here while a start is being picked.
   const startReplayRef = useRef(replay.start);
   startReplayRef.current = replay.start;
-  const pickReplayStart = useCallback((time) => {
-    setPickingReplayStart(false);
-    startReplayRef.current(SYMBOL, time);
-  }, []);
+  const pickReplayStart = useCallback(
+    (time) => {
+      setPickingReplayStart(false);
+      startReplayRef.current(symbol, time);
+    },
+    [symbol],
+  );
 
   useEffect(() => {
     if (!pickingReplayStart) return undefined;
@@ -110,7 +123,7 @@ export default function App() {
 
   const clearDrawings = () => {
     // There's no undo yet, so ask first.
-    if (drawingStore.getAll().length > 0 && window.confirm(`Remove all ${SYMBOL} drawings?`)) {
+    if (drawingStore.getAll().length > 0 && window.confirm(`Remove all ${symbol} drawings?`)) {
       drawingStore.clear();
     }
   };
@@ -125,11 +138,12 @@ export default function App() {
     <div className={testerOpen ? `${styles.app} ${styles.withTester}` : styles.app}>
       <div className={styles.top}>
         <TopBar
-          symbol={SYMBOL}
+          symbol={symbol}
           timeframe={timeframe}
           onTimeframeChange={setTimeframe}
           onIndicatorsClick={() => setPickerOpen(true)}
           chartSettings={chartSettings}
+          footprintStep={instrument.footprintStep}
           replay={{
             available: replay.available,
             active: replayActive(replay.status),
@@ -148,10 +162,16 @@ export default function App() {
         />
       </div>
       <main className={styles.chart}>
-        {/* Keyed so a switch (of symbol, timeframe, or live/replay run) mounts a fresh chart and clears any error. */}
-        <ErrorBoundary key={`${SYMBOL}|${timeframe}|${feed.key}`} name="chart">
+        {/* Keyed so a switch (of symbol, timeframe, or live/replay run) mounts a fresh chart and clears any error;
+            and so does the symbol's catalogue entry changing, as it can once GET /symbols first answers. */}
+        <ErrorBoundary
+          key={`${symbol}|${timeframe}|${feed.key}|${instrument.priceDecimals}|${instrument.footprintStep}`}
+          name="chart"
+        >
           <CandleChart
-            symbol={SYMBOL}
+            symbol={symbol}
+            priceDecimals={instrument.priceDecimals}
+            footprintStep={instrument.footprintStep}
             timeframe={timeframe}
             history={history}
             candle={candle}
@@ -186,8 +206,10 @@ export default function App() {
       </main>
       <div className={styles.panel}>
         <RightPanel
-          symbol={SYMBOL}
-          candle={minuteCandle}
+          symbols={symbols}
+          symbol={symbol}
+          onSymbolChange={setSymbol}
+          watchlist={watchlist}
           whaleTrades={whales.trades}
           whaleStatus={whales.status}
           replaying={feed.pipeline === REPLAY}

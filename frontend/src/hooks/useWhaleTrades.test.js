@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { BACKLOG, addTrade, parseTrade } from "./useWhaleTrades.js";
 
-const trade = (id, exchange = "binance") => ({ exchange, trade_id: String(id), symbol: "BTCUSDT" });
+const trade = (id, exchange = "binance", symbol = "BTCUSDT") => ({ exchange, trade_id: String(id), symbol });
 
 describe("addTrade", () => {
   it("puts each new trade first", () => {
@@ -19,6 +19,10 @@ describe("addTrade", () => {
 
   it("tells exchanges apart", () => {
     expect([trade(1), trade(1, "kraken")].reduce(addTrade, [])).toHaveLength(2);
+  });
+
+  it("tells symbols apart: an exchange numbers each symbol's trades", () => {
+    expect([trade(1), trade(1, "binance", "SOLUSDT")].reduce(addTrade, [])).toHaveLength(2);
   });
 
   it("keeps the newest BACKLOG trades", () => {

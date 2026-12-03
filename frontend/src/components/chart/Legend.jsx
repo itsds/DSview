@@ -12,26 +12,21 @@
  * Author: @DS
  */
 
+import { formatPrice } from "../../lib/symbols.js";
 import { IndicatorLegendRow } from "./IndicatorLegend.jsx";
 import styles from "./Legend.module.css";
 
-// Matches the candle series' default 2-decimal price format.
-// TODO(@DS): derive from the symbol's tick size once low-priced symbols are ingested.
-const PRICE_DECIMALS = 2;
 const volumeFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
 
-function formatPrice(value) {
-  return value.toFixed(PRICE_DECIMALS);
-}
-
-export default function Legend({ symbol, timeframe, bar, indicators, indicatorActions, note = null }) {
+// Prices at the symbol's decimals (GET /symbols, Phase 5a), as the candle series' own axis shows them.
+export default function Legend({ symbol, priceDecimals = 2, timeframe, bar, indicators, indicatorActions, note = null }) {
   return (
     <div className={styles.legend}>
       <div className={styles.main}>
         <span className={styles.title}>
           {symbol} · {timeframe}
         </span>
-        {bar && <BarValues bar={bar} />}
+        {bar && <BarValues bar={bar} decimals={priceDecimals} />}
       </div>
       {note && <div className={styles.note}>{note}</div>}
       {indicators.map((row) => (
@@ -41,7 +36,7 @@ export default function Legend({ symbol, timeframe, bar, indicators, indicatorAc
   );
 }
 
-function BarValues({ bar }) {
+function BarValues({ bar, decimals }) {
   const change = bar.close - bar.open;
   const changePct = bar.open === 0 ? 0 : (change / bar.open) * 100;
   const sign = change >= 0 ? "+" : ""; // negatives already carry their "-"
@@ -49,13 +44,13 @@ function BarValues({ bar }) {
 
   return (
     <>
-      <Field label="O" tone={tone}>{formatPrice(bar.open)}</Field>
-      <Field label="H" tone={tone}>{formatPrice(bar.high)}</Field>
-      <Field label="L" tone={tone}>{formatPrice(bar.low)}</Field>
-      <Field label="C" tone={tone}>{formatPrice(bar.close)}</Field>
+      <Field label="O" tone={tone}>{formatPrice(bar.open, decimals)}</Field>
+      <Field label="H" tone={tone}>{formatPrice(bar.high, decimals)}</Field>
+      <Field label="L" tone={tone}>{formatPrice(bar.low, decimals)}</Field>
+      <Field label="C" tone={tone}>{formatPrice(bar.close, decimals)}</Field>
       <span className={tone}>
         {sign}
-        {formatPrice(change)} ({sign}
+        {formatPrice(change, decimals)} ({sign}
         {changePct.toFixed(2)}%)
       </span>
       {bar.volume !== undefined && (

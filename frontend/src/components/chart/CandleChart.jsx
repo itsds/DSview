@@ -59,7 +59,7 @@ import { HISTORY_PAGE_SIZE, fetchCandles } from "../../api/candles.js";
 import { BacktestMarkers } from "../../backtest/BacktestMarkers.js";
 import { DrawingController } from "../../drawing/DrawingController.js";
 import { FootprintManager } from "../../footprint/FootprintManager.js";
-import { FOOTPRINT_TIMEFRAMES } from "../../footprint/levels.js";
+import { FOOTPRINT_TIMEFRAMES, formatRowSize } from "../../footprint/levels.js";
 import { useLiveFootprint } from "../../hooks/useLiveFootprint.js";
 import { useLiveFuturesRatios } from "../../hooks/useLiveFuturesRatios.js";
 import { useLiveIndicators } from "../../hooks/useLiveIndicators.js";
@@ -110,7 +110,7 @@ function footprintNote(chartType, available, status) {
   if (!available) return "Footprint: 1m to 1h only";
   if (!status || status.state === "zoom") return "Footprint: zoom in to see it";
   if (status.state === "price") return "Footprint: price range too wide, zoom in on prices";
-  if (status.state === "on") return "Footprint · $" + status.rowSize + " rows";
+  if (status.state === "on") return `Footprint · ${formatRowSize(status.rowSize)} rows`;
   return null;
 }
 
@@ -124,6 +124,8 @@ function latestCandle(history, candle) {
 
 export default function CandleChart({
   symbol,
+  priceDecimals = 2,
+  footprintStep = 1,
   timeframe,
   history,
   candle,
@@ -167,7 +169,11 @@ export default function CandleChart({
     const intraday = timeframeSeconds(timeframe) < DAY_SECONDS;
     const chart = createChart(containerRef.current, chartOptions(theme, { intraday }));
 
-    const candleSeries = chart.addSeries(CandlestickSeries, candleSeriesOptions(theme));
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      ...candleSeriesOptions(theme),
+      // The symbol's decimals (GET /symbols), on the axis and in every drawing's labels (they use its formatter).
+      priceFormat: { type: "price", precision: priceDecimals, minMove: 10 ** -priceDecimals },
+    });
     // Keep candles clear of the volume bars along the bottom.
     candleSeries.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.22 } });
 
@@ -221,7 +227,16 @@ export default function CandleChart({
     });
 
     const footprint = FOOTPRINT_TIMEFRAMES.includes(timeframe)
-      ? new FootprintManager({ chart, candleSeries, symbol, timeframe, theme, pipeline, onStatus: setFootprintStatus })
+      ? new FootprintManager({
+          chart,
+          candleSeries,
+          symbol,
+          step: footprintStep,
+          timeframe,
+          theme,
+          pipeline,
+          onStatus: setFootprintStatus,
+        })
       : null;
 
     const backtestMarkers = new BacktestMarkers({ candleSeries, barSeconds: timeframeSeconds(timeframe), theme });
@@ -285,7 +300,7 @@ export default function CandleChart({
       backtestMarkers.destroy();
       chart.remove();
     };
-  }, [theme, symbol, timeframe, drawingStore, onToolChange, pipeline]);
+  }, [theme, symbol, priceDecimals, footprintStep, timeframe, drawingStore, onToolChange, pipeline]);
 
   useEffect(() => {
     drawingsRef.current.setTool(activeTool);
@@ -392,6 +407,7 @@ export default function CandleChart({
       )}
       <Legend
         symbol={symbol}
+        priceDecimals={priceDecimals}
         timeframe={timeframe}
         bar={legendBar}
         indicators={indicatorRows.filter((row) => row.paneIndex === 0)}

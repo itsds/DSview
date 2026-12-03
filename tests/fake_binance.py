@@ -61,6 +61,12 @@ from urllib.parse import parse_qs, urlparse
 
 MINUTE_MS = 60_000
 TRADES_PER_MINUTE = 4
+
+# Prices near the real markets' for the symbols DSView ingests by default
+# (config/settings.py's SYMBOLS), so a dev-style stack on this fake looks
+# like them, footprint steps and decimals included; any other symbol (every
+# test's own) gets a level from its name, swinging $45 either way.
+REALISTIC_LEVELS = {"BTCUSDT": 97_000, "ETHUSDT": 3_500, "SOLUSDT": 180}
 WEIGHTS = {"/api/v3/klines": 2, "/api/v3/aggTrades": 4}
 MAX_LIMIT = 1000
 
@@ -164,12 +170,13 @@ class SyntheticMarket:
         """The minute's aggregate trades in Binance's JSON shape, oldest first."""
         if not self.has_trades(minute_ms):
             return []
-        level = 20_000 + zlib.crc32(symbol.encode()) % 50_000  # whole dollars, per symbol
+        level = REALISTIC_LEVELS.get(symbol) or 20_000 + zlib.crc32(symbol.encode()) % 50_000  # whole dollars, per symbol
+        swing = max(2, level * 9 // 100) if symbol in REALISTIC_LEVELS else 9_000  # cents: about ±0.045% of a realistic level
         index = minute_ms // MINUTE_MS
         trades = []
         for j in range(self.trades_per_minute):
             agg_id = index * self.trades_per_minute + j
-            cents = level * 100 + (index * 37 + j * 113) % 9_000 - 4_500
+            cents = level * 100 + (index * 37 + j * 113) % swing - swing // 2
             quantity = Decimal(1 + (index * 7 + j * 3) % 13) / Decimal(1000)
             first = agg_id * 3
             trades.append(
@@ -232,6 +239,15 @@ class SyntheticMarket:
             minute += MINUTE_MS
 
 
+class _Server(ThreadingHTTPServer):
+    # socketserver listens with a backlog of 5, and every request here is a new
+    # connection (HTTP/1.0). A client opening more at once (the Futures poller's
+    # eight followers, the backfill's concurrent days) can overflow it: the kernel
+    # drops the connection attempt and the client only tries again a second later,
+    # which failed a poller test now and then.
+    request_queue_size = 128
+
+
 @dataclass
 class FakeBinance:
     market: SyntheticMarket = field(default_factory=SyntheticMarket)
@@ -277,7 +293,7 @@ class FakeBinance:
             def log_message(self, *args) -> None:
                 pass  # quiet
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self._server = _Server(("127.0.0.1", self.port), Handler)
         threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         return self
 

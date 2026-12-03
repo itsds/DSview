@@ -10,9 +10,10 @@ push (routers/indicators.py, from Redis), the volume footprint
 the live minute from Redis), the WebSocket whale-alert feed
 (routers/whales.py, from Kafka's alerts.whales), the replay's controls
 (routers/replay.py, handed to replay/replay_service.py through Redis),
-the backtest results (routers/backtests.py, from Postgres; live only) and
+the backtest results (routers/backtests.py, from Postgres; live only),
 the long/short ratios (routers/futures_ratios.py: history from Postgres,
-changes announced through Redis; live only).
+changes announced through Redis; live only) and the symbols with their
+catalogue entries (routers/symbols.py, from config/settings.py; Phase 5a).
 
 Every data route serves the live pipeline by default and the replay's with
 `?pipeline=replay` (routers/pipelines.py, Phase 4a).
@@ -38,6 +39,7 @@ from routers.footprint import router as footprint_router
 from routers.futures_ratios import router as futures_ratios_router
 from routers.indicators import router as indicators_router
 from routers.replay import router as replay_router
+from routers.symbols import router as symbols_router
 from routers.whales import router as whales_router
 from routers.ws import router as ws_router
 
@@ -62,6 +64,7 @@ app.include_router(whales_router)
 app.include_router(replay_router)
 app.include_router(backtests_router)
 app.include_router(futures_ratios_router)
+app.include_router(symbols_router)
 
 
 @app.get("/health")

@@ -67,7 +67,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from config.settings import BINANCE_REST_URL, DATA_ROOT, PIPELINE, SYMBOLS
+from config.settings import BINANCE_REST_URL, DATA_ROOT, PIPELINE, SYMBOLS, footprint_step
 
 from binance_rest import WEIGHT_BUDGET_PER_MINUTE, BinanceError, BinanceHistoryClient, WeightBudget
 from bronze_files import AGG_TRADES, KLINES, covers, day_path, day_writer, page_table
@@ -269,7 +269,7 @@ class HistoryBackfill:
                 pc.greater_equal(trades["event_time"], pa.scalar(span.start_ms * 1000, pa.timestamp("us", tz="UTC"))),
                 pc.less(trades["event_time"], pa.scalar(span.end_ms * 1000, pa.timestamp("us", tz="UTC"))),
             )
-            return footprint_table(trades.filter(in_span))
+            return footprint_table(trades.filter(in_span), footprint_step(symbol))
 
         table = await asyncio.to_thread(rows)
         async with self._store_lock:

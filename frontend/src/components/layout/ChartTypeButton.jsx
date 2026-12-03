@@ -14,7 +14,7 @@
 import { ChartCandlestick, Grid3x3 } from "lucide-react";
 import { useRef, useState } from "react";
 
-import { FOOTPRINT_TIMEFRAMES, ROW_SIZES } from "../../footprint/levels.js";
+import { FOOTPRINT_TIMEFRAMES, ROW_STEPS, formatRowSize, rowSize } from "../../footprint/levels.js";
 import ToolbarButton from "./ToolbarButton.jsx";
 import ToolMenu from "./ToolMenu.jsx";
 
@@ -23,7 +23,7 @@ const TYPES = {
   footprint: { title: "Footprint", icon: Grid3x3 },
 };
 
-function menuGroup(timeframe) {
+function menuGroup(timeframe, step) {
   const footprintHere = FOOTPRINT_TIMEFRAMES.includes(timeframe);
   return {
     sections: [
@@ -42,14 +42,22 @@ function menuGroup(timeframe) {
         title: "Footprint rows",
         tools: [
           { id: "rows:auto", title: "Auto (fits the zoom)" },
-          ...ROW_SIZES.map((size) => ({ id: "rows:" + size, title: "$" + size })),
+          // In the symbol's own steps (GET /symbols): $1, $2 ... on BTCUSDT; $0.01, $0.02 ... on SOLUSDT.
+          ...ROW_STEPS.map((steps) => ({ id: "rows:" + steps, title: formatRowSize(rowSize(steps, step)) })),
         ],
       },
     ],
   };
 }
 
-export default function ChartTypeButton({ chartType, footprintRows, timeframe, onChartTypeChange, onFootprintRowsChange }) {
+export default function ChartTypeButton({
+  chartType,
+  footprintRows,
+  timeframe,
+  footprintStep = 1,
+  onChartTypeChange,
+  onFootprintRowsChange,
+}) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef(null);
   const current = TYPES[chartType];
@@ -77,7 +85,7 @@ export default function ChartTypeButton({ chartType, footprintRows, timeframe, o
       />
       {open && (
         <ToolMenu
-          group={menuGroup(timeframe)}
+          group={menuGroup(timeframe, footprintStep)}
           anchorRef={anchorRef}
           currentTool={`type:${chartType}`}
           isChecked={(tool) => tool.id === `type:${chartType}` || tool.id === `rows:${footprintRows}`}

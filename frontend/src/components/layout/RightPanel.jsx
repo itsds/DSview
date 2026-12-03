@@ -1,18 +1,25 @@
 /**
  * RightPanel.jsx
  *
- * Watchlist and whale-trade feed down the right side. Only one symbol is
- * ingested so far (config/settings.py's SYMBOLS), so the watchlist is a
- * single row priced off the same live candle stream as the chart. The
- * whale feed lists every symbol's whale trades, newest first, as
+ * Watchlist and whale-trade feed down the right side.
+ *
+ * The watchlist (Phase 5a) is the symbol switcher: a row per symbol DSView
+ * ingests (GET /symbols), with its last price and change since the UTC
+ * day's open, live (hooks/useWatchlist.js), each at the symbol's own
+ * decimals. Clicking a row, or Enter on its symbol, puts it on the chart.
+ *
+ * The whale feed lists every symbol's whale trades, newest first, as
  * hooks/useWhaleTrades.js receives them from the backend's /ws/whales;
- * times are UTC, like the chart's time axis and the bottom bar's clock.
+ * each symbol has its own threshold, listed above the feed. Times are UTC,
+ * like the chart's time axis and the bottom bar's clock.
  *
  * Author: @DS
  */
 
 import { Plus } from "lucide-react";
 
+import { formatPrice, instrumentFor } from "../../lib/symbols.js";
+import { EMPTY_ROW, dayChange } from "../../lib/watchlist.js";
 import styles from "./RightPanel.module.css";
 import ToolbarButton from "./ToolbarButton.jsx";
 
@@ -33,14 +40,24 @@ const usd = new Intl.NumberFormat("en-US", {
 });
 
 const quantity = new Intl.NumberFormat("en-US", { maximumFractionDigits: 8 });
+const percent = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: "exceptZero" });
+
+/** "BTC $100K · ETH $50K · SOL $25K or more", from each symbol's threshold; else the newest alert's. */
+function thresholdsCaption(symbols, whaleTrades) {
+  const listed = symbols.filter((entry) => entry.whaleThresholdUsd !== null);
+  if (listed.length > 0) return listed.map((entry) => `${entry.base} ${usd.format(entry.whaleThresholdUsd)}`).join(" · ") + " or more";
+  const threshold = whaleTrades[0]?.threshold;
+  return threshold ? `${usd.format(threshold)} or more` : null;
+}
 
 function utcTime(iso) {
   return iso ? new Date(iso).toISOString().slice(11, 19) : "";
 }
 
-export default function RightPanel({ symbol, candle, whaleTrades, whaleStatus, replaying = false }) {
-  const last = candle ? Number(candle.close).toFixed(2) : "—";
-  const threshold = whaleTrades[0]?.threshold;
+export default function RightPanel({ symbols, symbol, onSymbolChange, watchlist, whaleTrades, whaleStatus, replaying = false }) {
+  const caption = thresholdsCaption(symbols, whaleTrades);
+  // Before GET /symbols has answered: the chart's symbol alone.
+  const rows = symbols.length > 0 ? symbols : [instrumentFor([], symbol)];
 
   return (
     <aside className={styles.panel}>
@@ -58,13 +75,21 @@ export default function RightPanel({ symbol, candle, whaleTrades, whaleStatus, r
               <th scope="col" className={styles.numeric}>
                 Last
               </th>
+              <th scope="col" className={styles.numeric}>
+                Chg%
+              </th>
             </tr>
           </thead>
           <tbody>
-            <tr className={styles.current} aria-current="true">
-              <td>{symbol}</td>
-              <td className={styles.numeric}>{last}</td>
-            </tr>
+            {rows.map((entry) => (
+              <WatchlistRow
+                key={entry.symbol}
+                instrument={entry}
+                row={watchlist.get(entry.symbol) ?? EMPTY_ROW}
+                current={entry.symbol === symbol}
+                onSelect={() => onSymbolChange(entry.symbol)}
+              />
+            ))}
           </tbody>
         </table>
       </section>
@@ -77,13 +102,17 @@ export default function RightPanel({ symbol, candle, whaleTrades, whaleStatus, r
             {replaying && whaleStatus === "live" ? "Replay" : STATUS_LABELS[whaleStatus]}
           </span>
         </div>
-        {threshold && <p className={styles.caption}>{usd.format(threshold)} or more · times in UTC</p>}
+        {caption && <p className={styles.caption}>{caption} · times in UTC</p>}
         {whaleTrades.length === 0 ? (
           <p className={styles.empty}>{EMPTY_MESSAGES[whaleStatus]}</p>
         ) : (
           <ol className={styles.whales} aria-labelledby="whales-heading">
             {whaleTrades.map((trade) => (
-              <WhaleTrade key={`${trade.exchange}:${trade.trade_id}`} trade={trade} />
+              <WhaleTrade
+                key={`${trade.exchange}:${trade.symbol}:${trade.trade_id}`}
+                trade={trade}
+                decimals={instrumentFor(symbols, trade.symbol).priceDecimals}
+              />
             ))}
           </ol>
         )}
@@ -92,7 +121,33 @@ export default function RightPanel({ symbol, candle, whaleTrades, whaleStatus, r
   );
 }
 
-function WhaleTrade({ trade }) {
+function WatchlistRow({ instrument, row, current, onSelect }) {
+  const change = dayChange(row);
+  const tone = change === null ? undefined : change.change >= 0 ? "up" : "down";
+  return (
+    <tr className={current ? styles.current : styles.row} aria-current={current ? "true" : undefined} onClick={onSelect}>
+      <td>
+        <button
+          type="button"
+          className={styles.symbolButton}
+          title={`Show ${instrument.symbol} on the chart`}
+          onClick={(event) => {
+            event.stopPropagation(); // the row's own click would select it a second time
+            onSelect();
+          }}
+        >
+          {instrument.symbol}
+        </button>
+      </td>
+      <td className={styles.numeric}>{row.last === null ? "—" : formatPrice(row.last, instrument.priceDecimals)}</td>
+      <td className={styles.numeric} data-tone={tone}>
+        {change === null ? "—" : `${percent.format(change.percent)}%`}
+      </td>
+    </tr>
+  );
+}
+
+function WhaleTrade({ trade, decimals }) {
   const isBuy = trade.side === "buy";
   const time = trade.event_time ?? trade.detected_at;
   return (
@@ -105,7 +160,7 @@ function WhaleTrade({ trade }) {
         {utcTime(time)}
       </time>
       <span className={styles.detail}>
-        {quantity.format(trade.quantity)} {trade.symbol} @ {Number(trade.price).toFixed(2)}
+        {quantity.format(trade.quantity)} {trade.symbol} @ {formatPrice(trade.price, decimals)}
       </span>
     </li>
   );

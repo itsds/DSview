@@ -12,7 +12,9 @@ Spark earns its keep.
 
 Consumes the normalized trade events ingestion/producer.py already
 published to `market.trades.raw`, and for every trade whose notional
-value (price * quantity) meets or exceeds WHALE_THRESHOLD_USD, logs it
+value (price * quantity) meets or exceeds its symbol's threshold
+(config/settings.py's whale_threshold_usd(): $100K for BTCUSDT, $25K for
+SOLUSDT, ... since Phase 5a), logs it
 and hands an alert to the on_whale callback — which _main() wires to
 alert_publisher.py, publishing it to `alerts.whales` (WHALE_ALERTS_TOPIC)
 keyed by symbol. Reads the raw JSON payload directly rather than
@@ -25,7 +27,7 @@ Each alert on `alerts.whales` is one JSON object:
     {"event_type": "whale_trade", "exchange": "binance", "symbol": "BTCUSDT",
      "trade_id": "...", "side": "buy" | "sell",
      "price": "97000.1", "quantity": "2.5",   # exactly as the trade carried them
-     "notional": "242500.25", "threshold": "100000",
+     "notional": "242500.25", "threshold": "100000",   # the symbol's
      "event_time": "...",                     # when the trade happened (exchange clock)
      "detected_at": "..."}                    # when this detector flagged it (UTC)
 
@@ -44,7 +46,8 @@ acknowledged before the next trade is read, but the consumer
 auto-commits its offsets. So a publish that still fails after the
 producer's own retries is logged, alert included, and skipped; and a
 crash can re-read the last few seconds of trades and repeat their
-alerts. Consumers that mind duplicates dedupe on (exchange, trade_id).
+alerts. Consumers that mind duplicates dedupe on (exchange, symbol,
+trade_id): an exchange numbers each symbol's trades.
 
 Author: @DS
 """
@@ -57,7 +60,7 @@ import logging
 import signal
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional, Union
 
 from aiokafka import AIOKafkaConsumer
 
@@ -66,7 +69,9 @@ from config.settings import (
     PIPELINE,
     TRADES_TOPIC,
     WHALE_ALERTS_TOPIC,
+    WHALE_THRESHOLDS_USD,
     WHALE_THRESHOLD_USD,
+    whale_threshold_usd,
 )
 
 from alert_publisher import AlertPublisher
@@ -87,6 +92,7 @@ SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
 WhaleAlert = Dict[str, Any]
 OnWhale = Callable[[WhaleAlert], Awaitable[None]]
+Thresholds = Union[Decimal, Callable[[str], Decimal]]
 
 
 def _decimal_str(value: Decimal) -> str:
@@ -95,7 +101,11 @@ def _decimal_str(value: Decimal) -> str:
 
 
 class WhaleDetector:
-    """Consumes normalized trades and flags ones crossing WHALE_THRESHOLD_USD."""
+    """
+    Consumes normalized trades and flags ones crossing their symbol's
+    threshold: `thresholds_usd(symbol)`, config/settings.py's per-symbol
+    ones by default, or one Decimal for every symbol.
+    """
 
     def __init__(
         self,
@@ -103,13 +113,20 @@ class WhaleDetector:
         bootstrap_servers: str = KAFKA_BOOTSTRAP_SERVERS,
         topic: str = TRADES_TOPIC,
         group_id: str = CONSUMER_GROUP_ID,
-        threshold_usd: Decimal = WHALE_THRESHOLD_USD,
+        thresholds_usd: Thresholds = whale_threshold_usd,
     ) -> None:
         self._on_whale = on_whale
         self._bootstrap_servers = bootstrap_servers
         self._topic = topic
         self._group_id = group_id
-        self._threshold_usd = threshold_usd
+        if isinstance(thresholds_usd, Decimal):
+            one = thresholds_usd
+            self._threshold_for: Callable[[str], Decimal] = lambda _symbol: one
+            self._describe_thresholds = f"${one} for every symbol"
+        else:
+            self._threshold_for = thresholds_usd
+            listed = ", ".join(f"{name} ${value}" for name, value in WHALE_THRESHOLDS_USD.items())
+            self._describe_thresholds = f"{listed}, any other ${WHALE_THRESHOLD_USD}"
         self._consumer: Optional[AIOKafkaConsumer] = None
 
     async def start(self) -> None:
@@ -124,11 +141,11 @@ class WhaleDetector:
         )
         await self._consumer.start()
         logger.info(
-            "WhaleDetector consuming '%s' from %s (group=%s, threshold=$%s)",
+            "WhaleDetector consuming '%s' from %s (group=%s, thresholds: %s)",
             self._topic,
             self._bootstrap_servers,
             self._group_id,
-            self._threshold_usd,
+            self._describe_thresholds,
         )
 
     async def stop(self) -> None:
@@ -171,7 +188,8 @@ class WhaleDetector:
             logger.exception("Malformed trade payload, skipping: %s", payload)
             return None
 
-        if notional < self._threshold_usd:
+        threshold = self._threshold_for(symbol)
+        if notional < threshold:
             return None
 
         logger.warning(
@@ -192,7 +210,7 @@ class WhaleDetector:
             "price": str(payload["price"]),
             "quantity": str(payload["quantity"]),
             "notional": _decimal_str(notional),
-            "threshold": _decimal_str(self._threshold_usd),
+            "threshold": _decimal_str(threshold),
             "event_time": payload.get("event_time"),
             "detected_at": datetime.now(timezone.utc).isoformat(),
         }

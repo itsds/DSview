@@ -36,11 +36,11 @@ def _trade(symbol: str, seconds: float, price: str, quantity: str, side: str = "
     return (symbol, _at(seconds), Decimal(price), Decimal(quantity), side)
 
 
-def _levels(spark, trades):
+def _levels(spark, trades, steps=None):
     """build_footprint() over static trades, as {(symbol, window_start, price): (buy, sell)}."""
     from footprint_windowing import build_footprint
 
-    rows = build_footprint(spark.createDataFrame(trades, TRADES_SCHEMA)).collect()
+    rows = build_footprint(spark.createDataFrame(trades, TRADES_SCHEMA), steps).collect()
     return {
         (r["symbol"], r["window_start"].astimezone(timezone.utc), r["price"]): (r["buy_volume"], r["sell_volume"])
         for r in rows
@@ -91,6 +91,49 @@ def test_a_minutes_levels_add_up_to_its_candle_volume_exactly(spark):
         # Every level between the candle's low and high, and none outside.
         prices = sorted(price for (_, window, price) in levels if window == start)
         assert prices[0] == int(candle["low"]) and prices[-1] == int(candle["high"])
+
+
+@pytest.mark.spark
+def test_each_symbol_is_bucketed_at_its_own_step_in_one_query(spark):
+    levels = _levels(spark, [
+        _trade("AAA", 5, "150.237", "1", "buy"),
+        _trade("AAA", 6, "150.23", "2", "sell"),
+        _trade("AAA", 7, "150.2299999", "4", "buy"),  # a hair under a level: the one below
+        _trade("BBB", 8, "3512.47", "1", "buy"),
+        _trade("CCC", 9, "97000.40", "1", "sell"),  # not in `steps`: the default $1
+    ], steps={"AAA": Decimal("0.01"), "BBB": Decimal("0.1")})
+
+    assert levels == {
+        ("AAA", BASE, Decimal("150.22")): (Decimal("4"), Decimal("0")),
+        ("AAA", BASE, Decimal("150.23")): (Decimal("1"), Decimal("2")),
+        ("BBB", BASE, Decimal("3512.4")): (Decimal("1"), Decimal("0")),
+        ("CCC", BASE, Decimal("97000")): (Decimal("0"), Decimal("1")),
+    }
+
+
+@pytest.mark.spark
+def test_by_default_the_steps_are_the_catalogues(spark):
+    from config.settings import INSTRUMENTS
+
+    assert INSTRUMENTS["SOLUSDT"].footprint_step == Decimal("0.01")
+    assert INSTRUMENTS["ETHUSDT"].footprint_step == Decimal("0.1")
+    levels = _levels(spark, [
+        _trade("SOLUSDT", 5, "187.456", "1"),
+        _trade("ETHUSDT", 5, "3512.47", "1"),
+        _trade("BTCUSDT", 5, "97000.40", "1"),
+    ])
+    assert sorted((symbol, price) for symbol, _, price in levels) == [
+        ("BTCUSDT", Decimal("97000")), ("ETHUSDT", Decimal("3512.4")), ("SOLUSDT", Decimal("187.45")),
+    ]
+
+
+def test_a_step_finer_than_the_division_keeps_is_refused():
+    from footprint_windowing import _step_literal
+
+    with pytest.raises(ValueError, match="at most 8 decimals"):
+        _step_literal(Decimal("0.000000001"))
+    with pytest.raises(ValueError, match="positive"):
+        _step_literal(Decimal("0"))
 
 
 @pytest.mark.spark

@@ -9,7 +9,9 @@
  * pushes each new one; so a fresh page isn't empty, and a reconnect fills
  * in whatever was missed while disconnected. That replay repeats trades
  * already shown, and delivery is best-effort anyway (an alert can arrive
- * twice), so trades are deduplicated on (exchange, trade_id).
+ * twice), so trades are deduplicated on (exchange, symbol, trade_id): an
+ * exchange numbers each symbol's trades, so two symbols' whales can share
+ * an id (Phase 5a).
  *
  * A message that isn't a JSON object is logged and ignored. It used to be
  * parsed inside the state update, where the error unmounted the whole app
@@ -72,7 +74,7 @@ export function parseTrade(data) {
 }
 
 function tradeKey(trade) {
-  return `${trade.exchange}:${trade.trade_id}`;
+  return `${trade.exchange}:${trade.symbol}:${trade.trade_id}`;
 }
 
 /**

@@ -63,6 +63,15 @@ def test_a_coarser_step_merges_levels():
     ]
 
 
+def test_a_finer_step_keeps_cents_apart():
+    # SOLUSDT's $0.01 (config/settings.py's catalogue): a hair under a level is the level below.
+    table = footprint_table(_trades([(1, "150.237", "1", "buy"), (2, "150.23", "2", "sell"), (3, "150.2299999", "4", "buy")]), Decimal("0.01"))
+    assert _rows(table) == [
+        (BASE, Decimal("150.22"), Decimal("4"), Decimal("0")),
+        (BASE, Decimal("150.23"), Decimal("1"), Decimal("2")),
+    ]
+
+
 def test_no_trades_no_rows():
     assert footprint_table(_trades([])).num_rows == 0
     assert footprint_table(_trades([])).schema == FOOTPRINT_SCHEMA

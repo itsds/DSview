@@ -8,12 +8,13 @@
  *    kept per row size: the rows of a $5 bar can't be split back into $1
  *    levels. Every bar of a fetched range is marked loaded, the ones
  *    without trades as empty, so they aren't asked for again.
- *  - **Live**: whole 1m grids at $1 levels from /ws/footprint, kept per
+ *  - **Live**: whole 1m grids from /ws/footprint, at the symbol's own
+ *    step (`step`: BTCUSDT's $1, SOLUSDT's $0.01), kept per
  *    bar and re-merged into any row size on demand. On 1m a minute is a
  *    bar, so its grid is the bar. On bigger timeframes the bar in progress
  *    also needs the minutes that closed before the page loaded:
  *    addLiveMinute() says when a bar still needs seeding with them (the
- *    caller fetches its minutes at $1 and hands them to seed()). Seeded
+ *    caller fetches its minutes at the step and hands them to seed()). Seeded
  *    minutes never overwrite live ones, which are always newer — the same
  *    rule as hooks/useTimeframeCandle.js. Until it's seeded, a bar shows
  *    its history, if any.
@@ -24,9 +25,9 @@
 import { MINUTE_SECONDS, bucketStart } from "../lib/timeframes.js";
 import { combineLevels, mergeLevels } from "./levels.js";
 
-export function createFootprintStore(barSeconds) {
+export function createFootprintStore(barSeconds, step = 1) {
   const history = new Map(); // row size -> Map<bar time, rows at that size>
-  const live = new Map(); // bar time -> { minutes: Map<minute time, $1 levels>, seeded }
+  const live = new Map(); // bar time -> { minutes: Map<minute time, levels `step` apart>, seeded }
 
   function liveBar(time) {
     const entry = live.get(time);
@@ -69,7 +70,7 @@ export function createFootprintStore(barSeconds) {
     /** The bar at `time` in rows of `rowSize`, prices ascending: [] for a bar without trades, null if not loaded. */
     bar(time, rowSize) {
       const entry = liveBar(time);
-      if (entry) return mergeLevels(combineLevels([...entry.minutes.values()]), rowSize);
+      if (entry) return mergeLevels(combineLevels([...entry.minutes.values()], step), rowSize);
       return history.get(rowSize)?.get(time) ?? null;
     },
 

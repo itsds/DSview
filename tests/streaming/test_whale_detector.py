@@ -23,11 +23,11 @@ async def _ignore(alert) -> None:
 
 
 def _detector(on_whale=_ignore, **kwargs) -> WhaleDetector:
-    return WhaleDetector(on_whale=on_whale, threshold_usd=THRESHOLD, **kwargs)
+    return WhaleDetector(on_whale=on_whale, thresholds_usd=THRESHOLD, **kwargs)
 
 
-def _payload(price: str, quantity: str, /, **overrides) -> bytes:
-    trade = make_trade("BTCUSDT", price, quantity, trade_id="77").model_dump(mode="json")
+def _payload(price: str, quantity: str, /, symbol: str = "BTCUSDT", **overrides) -> bytes:
+    trade = make_trade(symbol, price, quantity, trade_id="77").model_dump(mode="json")
     trade.update(overrides)  # can make it malformed, which TradeEvent itself wouldn't allow
     return json.dumps(trade).encode()
 
@@ -48,6 +48,29 @@ def test_trade_at_the_threshold_is_a_whale():
 
 def test_trade_below_the_threshold_is_not():
     assert _detector()._handle_message(_payload("49999.99", "2")) is None
+
+
+def test_each_symbol_is_held_to_its_own_threshold():
+    thresholds = {"BTCUSDT": Decimal("100000"), "SOLUSDT": Decimal("25000")}
+    detector = WhaleDetector(on_whale=_ignore, thresholds_usd=lambda symbol: thresholds.get(symbol, Decimal("50000")))
+
+    sol = detector._handle_message(_payload("200", "125", symbol="SOLUSDT"))  # $25,000
+    assert sol is not None and sol["threshold"] == "25000"
+    assert detector._handle_message(_payload("50000", "1", symbol="BTCUSDT")) is None  # $50,000: not for BTC
+    other = detector._handle_message(_payload("50", "1000", symbol="ETHUSDT"))  # unlisted here: the fallback
+    assert other is not None and other["threshold"] == "50000"
+
+
+def test_by_default_the_thresholds_are_the_settings_per_symbol_ones():
+    from config.settings import whale_threshold_usd
+
+    detector = WhaleDetector(on_whale=_ignore)
+    for symbol, price in (("BTCUSDT", "100000"), ("ETHUSDT", "4000"), ("SOLUSDT", "200"), ("T0UNLISTEDUSDT", "1")):
+        threshold = whale_threshold_usd(symbol)
+        at = detector._handle_message(_payload(price, str(threshold / Decimal(price)), symbol=symbol))
+        assert at is not None and at["threshold"] == format(threshold.normalize(), "f")
+        below = (threshold - Decimal("0.01")) / Decimal(price)
+        assert detector._handle_message(_payload(price, str(below), symbol=symbol)) is None
 
 
 def test_alert_keeps_the_trade_strings_and_writes_plain_decimals():

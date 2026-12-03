@@ -8,8 +8,9 @@ Spark, done here in pyarrow because the backfill is plain Python: a day's
 million aggTrades take well under a second, with no JVM to start.
 
 - **Minute**: the aggregate trade's time floored to the minute (UTC).
-- **Level**: floor(price / FOOTPRINT_PRICE_STEP) * FOOTPRINT_PRICE_STEP,
-  so with the $1 step a trade at 97,000.40 is on the 97,000 row.
+- **Level**: floor(price / step) * step, the step being the symbol's
+  (config/settings.py's footprint_step()), so with BTCUSDT's $1 a trade
+  at 97,000.40 is on the 97,000 row.
 - **Side**: the taker's, as Bronze already stores it (binance_rest.py).
 
 An aggregate trade is every fill of one taker order at one price, so
@@ -27,7 +28,7 @@ from decimal import Decimal
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from config.settings import FOOTPRINT_PRICE_STEP
+from config.settings import DEFAULT_FOOTPRINT_PRICE_STEP
 
 _DECIMAL = pa.decimal128(38, 18)  # Bronze's and footprint_1m's
 
@@ -48,11 +49,12 @@ def _levels(prices: pa.ChunkedArray, step: Decimal) -> pa.Array:
     return pc.take(levels, pc.index_in(prices, value_set=distinct))
 
 
-def footprint_table(agg_trades: pa.Table, step: Decimal = FOOTPRINT_PRICE_STEP) -> pa.Table:
+def footprint_table(agg_trades: pa.Table, step: Decimal = DEFAULT_FOOTPRINT_PRICE_STEP) -> pa.Table:
     """
     footprint rows (FOOTPRINT_SCHEMA) from a table in Bronze's aggTrades
     schema (bronze_files.AGG_TRADES_SCHEMA; event_time, price, quantity and
-    side are used), ordered by minute, then price.
+    side are used), ordered by minute, then price, at levels `step` wide:
+    pass the symbol's (footprint_step()).
     """
     if agg_trades.num_rows == 0:
         return FOOTPRINT_SCHEMA.empty_table()

@@ -33,7 +33,7 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
-from config.settings import FOOTPRINT_PRICE_STEP, POSTGRES_DSN, SERVER_EMA_LENGTHS, TIMEFRAMES
+from config.settings import POSTGRES_DSN, SERVER_EMA_LENGTHS, TIMEFRAMES, footprint_step
 
 ONE_MINUTE = timedelta(minutes=1)
 
@@ -152,7 +152,8 @@ class CandleHistoryReader:
 _EPOCH = "TIMESTAMPTZ '1970-01-01 00:00:00+00'"
 
 # A bar's footprint: footprint_1m's minutes rolled up into `bucket`-sized
-# bars (epoch-aligned, as _HISTORY_SQL's candles), and its $1 levels into
+# bars (epoch-aligned, as _HISTORY_SQL's candles), and its levels (the
+# symbol's step apart: config/settings.py's footprint_step()) into
 # `row_size`-wide rows, each named by its lower bound: floor(price / row) *
 # row. Grouped on the numbers, then formatted, so rows sort by price, not
 # as text; trim_scale() drops NUMERIC(38, 18)'s trailing zeros
@@ -176,7 +177,7 @@ _FOOTPRINT_SQL = f"""
 # A volume profile: every level traded in [start, end), summed over the
 # range, in rows of `row_size` — or, without one, of whatever multiple of
 # the step splits the range's traded prices into about `rows` rows
-# (TradingView's "number of rows" layout). One scan either way: the $1
+# (TradingView's "number of rows" layout). One scan either way: the stored
 # levels are summed first, the row size picked from their spread, and the
 # levels merged into it.
 _PROFILE_SQL = """
@@ -249,7 +250,7 @@ class FootprintReader:
         any footprint (None, and no levels, if there's none).
         """
         params = {
-            "symbol": symbol, "start": start, "end": end, "row_size": row_size, "rows": rows, "step": FOOTPRINT_PRICE_STEP,
+            "symbol": symbol, "start": start, "end": end, "row_size": row_size, "rows": rows, "step": footprint_step(symbol),
         }
         first, last = self._conn.execute(_COVERAGE_SQL, params).fetchone()
         levels = self._conn.execute(_PROFILE_SQL, params).fetchall() if first is not None else []
