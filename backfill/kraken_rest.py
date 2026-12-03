@@ -27,8 +27,11 @@ Errors come in an HTTP 200, as `{"error": [...]}`: "Too many requests" and
 an unknown pair say, ends the run.
 
 Kraken asks for about a second between public requests (its guide on
-historical data); REQUEST_INTERVAL_SECONDS. BTC/USD trades about 130,000
-times a day, so 30 days is about 4,000 requests, an hour or so.
+historical data); REQUEST_INTERVAL_SECONDS. BTC/USD traded about 180,000
+times a day over November 2026, ETH/USD about 55,000 and SOL/USD about
+40,000, so 30 days of the three is about 8,000 requests, two and a bit
+hours (measured at Phase 5b's build), alongside Coinbase's, which take
+longer.
 
 Author: @DS
 """

@@ -29,8 +29,12 @@ them, and Bronze keeps them.
   for the next search), and the ids between them read 1000 at a time.
 
 Both APIs take 10 public requests a second per IP (15 in bursts); each
-gets REQUEST_INTERVAL_SECONDS between requests, half that. A 30-day
-BTC-USD run is about 20,000 trade pages, roughly an hour at that pace.
+gets REQUEST_INTERVAL_SECONDS between requests, half that. Coinbase is
+busy: BTC-USD traded about 1.5 million times a day over November 2026
+(3.7 million on a volatile day), ETH-USD about 270,000 and SOL-USD about
+160,000, so 30 days of the three is about 57,000 trade pages, roughly
+three hours at that pace (measured at Phase 5b's build). A rerun fetches
+only the days Bronze doesn't have; `--trade-days` asks for fewer.
 
 Author: @DS
 """
