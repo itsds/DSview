@@ -89,7 +89,7 @@ then confirmed on the laptop for what only the laptop has.
 | 4b | Backtest | M | Done |
 | 4c | Long/short ratio | M | Done |
 | 5a | More Binance symbols | M | Done |
-| 5b | More exchanges | M | Not started |
+| 5b | More exchanges | M | In progress |
 | 5c | Gold | M | Not started |
 | 6 | Production readiness | L | Not started |
 | 7 | Stretch and future | XL | Not started |
@@ -855,6 +855,65 @@ which settles whether the thresholds and steps suit the real markets
 (how many whales an hour each symbol gives; how many rows a minute spans).
 
 ### Phase 5b — more exchanges
+
+**Kickoff decisions** (made 2026-12-03):
+
+1. **Market ids are the exchange's name, an underscore and the pair**:
+   `COINBASE_BTCUSD`, `KRAKEN_ETHUSD`. Binance's keep their bare names
+   (Phase 5's kickoff), and a Binance symbol never holds an underscore,
+   so the two can't collide. Safe in Parquet folder names, URLs and Redis
+   keys; the watchlist shows the pair and the exchange, not the id.
+2. **BTC, ETH and SOL against USD on both Coinbase and Kraken**: six new
+   markets, nine in all. USD is where both exchanges trade the most.
+3. **History like Binance's where it's cheap**: Coinbase gets a year of
+   1-minute candles and 30 days of trades, as Binance does. Kraken's API
+   keeps only its last 720 1-minute candles (12 hours), so Kraken gets 30
+   days of trades, with its candles and footprint built from them; its
+   backtests cover those 30 days.
+4. **The long/short ratios of Binance's perpetual for the same coin**:
+   Coinbase's and Kraken's BTC/USD charts show Binance Futures' BTCUSDT
+   ratios, labelled as Binance Futures' as they already are. They measure
+   market-wide positioning, so they still apply.
+
+**Choices made at kickoff** (inside the decisions; easy to change):
+
+- **Coinbase's `side` is the maker's**, by its docs ("The maker's side of
+  the trade") and by its live feed: in 30 s of `market_trades` on
+  2026-12-03, all 244 multi-price sweeps by one taker ran against the
+  side reported, while Kraken's 31 ran with it (its `side` is the
+  taker's). The Coinbase adapter and its backfill flip it, so `side`
+  means the taker's everywhere in DSView.
+- **Trades only** from Coinbase and Kraken. Their books come as a
+  snapshot plus changes, so a depth feed means keeping each book: that
+  belongs with the order book (Phase 7).
+- **Reconnects fill their gap without double counting.** Both exchanges
+  send recent trades on subscribing (Coinbase 100 per market, Kraken
+  50) and number each market's trades in sequence, so an adapter sends a
+  snapshot's trades newer than the last it sent, none on its first
+  connection (a previous run may have sent them), and drops anything at
+  or below the last id.
+- **Each coin keeps Binance's whale threshold and footprint step**: $100K
+  and $1 for BTC, $50K and $0.10 for ETH, $25K and $0.01 for SOL. Price
+  decimals are each market's tick: Kraken's BTC/USD trades in $0.10
+  steps, so 1 decimal; every other new market 2.
+- **The catalogue knows each market's own name** (`BTC-USD` on Coinbase,
+  `BTC/USD` on Kraken) and the Binance perpetual its ratios come from.
+  The Futures poller follows the perpetual of every market's coin, once
+  per perpetual.
+- **Coinbase's candles carry no trade count**, unlike Binance's klines,
+  so `candles_1m.trade_count` becomes nullable: unknown for Coinbase's
+  backfilled minutes. Nothing on the chart shows it.
+- **Coinbase's trade history is paged back from a trade id**; a day's
+  first trade is found by bisecting ids, so days are fetched in parallel
+  as Binance's are. Kraken's is paged forward from a time, at a request a
+  second by default.
+- **Bronze keeps one layout for every exchange**: each exchange's trades
+  go to `bronze/agg_trades` as aggregates of one fill, and Kraken's
+  minutes, built from them, to `bronze/klines_1m`, so replay and backtests
+  read every market alike.
+- **The cloud container now reaches Coinbase's and Kraken's APIs**, so
+  their adapters are tested on live data here; Binance stays the
+  laptop's.
 
 - [ ] Instrument ids that can't collide across exchanges.
 - [ ] Coinbase Advanced Trade and Kraken WS v2 adapters (subclasses of
