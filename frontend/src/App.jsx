@@ -53,7 +53,7 @@ import { useTimeframeCandle } from "./hooks/useTimeframeCandle.js";
 import { useWatchlist } from "./hooks/useWatchlist.js";
 import { useWhaleTrades } from "./hooks/useWhaleTrades.js";
 import { REPLAY, feedFor, replayActive } from "./lib/pipelines.js";
-import { instrumentFor } from "./lib/symbols.js";
+import { exchangeName, instrumentFor, marketName } from "./lib/symbols.js";
 
 const DEFAULT_TIMEFRAME = "1m";
 const TESTER_KEY = "dsview.strategyTesterOpen";
@@ -123,7 +123,7 @@ export default function App() {
 
   const clearDrawings = () => {
     // There's no undo yet, so ask first.
-    if (drawingStore.getAll().length > 0 && window.confirm(`Remove all ${symbol} drawings?`)) {
+    if (drawingStore.getAll().length > 0 && window.confirm(`Remove all ${marketName(instrument)} drawings?`)) {
       drawingStore.clear();
     }
   };
@@ -138,7 +138,8 @@ export default function App() {
     <div className={testerOpen ? `${styles.app} ${styles.withTester}` : styles.app}>
       <div className={styles.top}>
         <TopBar
-          symbol={symbol}
+          symbol={instrument.displayName}
+          exchange={exchangeName(instrument.exchange)}
           timeframe={timeframe}
           onTimeframeChange={setTimeframe}
           onIndicatorsClick={() => setPickerOpen(true)}
@@ -170,6 +171,8 @@ export default function App() {
         >
           <CandleChart
             symbol={symbol}
+            market={marketName(instrument)}
+            ratioSymbol={instrument.ratioSymbol}
             priceDecimals={instrument.priceDecimals}
             footprintStep={instrument.footprintStep}
             timeframe={timeframe}

@@ -66,7 +66,7 @@ import { useLiveIndicators } from "../../hooks/useLiveIndicators.js";
 import { LIVE } from "../../lib/pipelines.js";
 import { IndicatorManager } from "../../indicators/IndicatorManager.js";
 import { usesFuturesRatios } from "../../indicators/definitions.js";
-import { createFuturesRatioStore, ratioTimeframe } from "../../indicators/futuresRatios.js";
+import { createFuturesRatioStore, ratioTimeframe, withPerpetual } from "../../indicators/futuresRatios.js";
 import { legendRowsAt } from "../../indicators/legend.js";
 import { createServerIndicatorStore, serverColumn } from "../../indicators/server.js";
 import { DAY_SECONDS, candleTime, timeframeSeconds } from "../../lib/timeframes.js";
@@ -124,6 +124,8 @@ function latestCandle(history, candle) {
 
 export default function CandleChart({
   symbol,
+  market = null, // the market as the page names it ("BTCUSD · Kraken"); the legend's
+  ratioSymbol = null, // the perpetual its long/short ratios come from, for their tooltip
   priceDecimals = 2,
   footprintStep = 1,
   timeframe,
@@ -394,7 +396,7 @@ export default function CandleChart({
 
   const latest = latestCandle(history, candle);
   const legendBar = hoveredBar ?? (latest && { ...toChartBar(latest), volume: Number(latest.volume) });
-  const indicatorRows = legendRowsAt(indicatorValues, hoveredBar?.time ?? null);
+  const indicatorRows = withPerpetual(legendRowsAt(indicatorValues, hoveredBar?.time ?? null), ratioSymbol ?? symbol);
   const oscillatorPanes = [...new Set(indicatorRows.map((row) => row.paneIndex))].filter((pane) => pane > 0);
 
   return (
@@ -406,7 +408,7 @@ export default function CandleChart({
         </div>
       )}
       <Legend
-        symbol={symbol}
+        symbol={market ?? symbol}
         priceDecimals={priceDecimals}
         timeframe={timeframe}
         bar={legendBar}

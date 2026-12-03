@@ -29,6 +29,14 @@
   font-weight: 600;
 }
 
+/* The market's exchange after its pair (Phase 5b). */
+.exchange {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+
 .group {
   display: flex;
   gap: 2px;

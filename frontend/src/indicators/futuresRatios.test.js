@@ -11,6 +11,7 @@ import {
   createFuturesRatioStore,
   ratioInput,
   ratioTimeframe,
+  withPerpetual,
 } from "./futuresRatios.js";
 
 const T = Date.UTC(2026, 10, 20, 10, 0) / 1000; // a whole hour
@@ -132,6 +133,16 @@ describe("the ratio indicators", () => {
     expect(usesFuturesRatios([{ type: "ema" }, { type: "rsi" }])).toBe(false);
     expect(usesFuturesRatios([{ type: "ema" }, { type: "taker_buy_sell" }])).toBe(true);
     expect(usesFuturesRatios([{ type: "gone" }])).toBe(false);
+  });
+});
+
+describe("withPerpetual", () => {
+  it("names the perpetual in the ratios' source, a Coinbase chart's BTCUSDT included (Phase 5b)", () => {
+    const rows = [{ id: "a", source: "Binance Futures, the USDⓈ-M perpetual's 5-minute data" }, { id: "b", source: null }];
+    expect(withPerpetual(rows, "BTCUSDT")).toEqual([
+      { id: "a", source: "Binance Futures, the USDⓈ-M perpetual's 5-minute data: BTCUSDT" },
+      { id: "b", source: null },
+    ]);
   });
 });
 

@@ -17,6 +17,10 @@
  * bars a request, one request at a time; live bars win over history, as in
  * server.js. Live only: a replayed chart shows live's ratios for its bars.
  *
+ * A market off Binance (Phase 5b) shows its coin's Binance perpetual's
+ * ratios: the backend serves them under the chart's own symbol, and the
+ * legend's tooltip names the perpetual (withPerpetual()).
+ *
  * Author: @DS
  */
 
@@ -29,6 +33,11 @@ export const FUTURES_RATIO_PERIOD_SECONDS = 5 * 60;
 
 // backend/routers/futures_ratios.py's MAX_BARS.
 export const MAX_BARS_PER_REQUEST = 1000;
+
+/** Legend rows with the ratios' source naming the perpetual they come from; other rows as they are. */
+export function withPerpetual(rows, perpetual) {
+  return rows.map((row) => (row.source ? { ...row, source: `${row.source}: ${perpetual}` } : row));
+}
 
 /** The timeframe to ask the backend for on a chart of `timeframe`: itself, or 5m on anything finer. */
 export function ratioTimeframe(timeframe) {

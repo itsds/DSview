@@ -33,9 +33,14 @@ def test_card_matches_the_decided_format_exactly():
 
 
 def test_sell_side_and_other_exchanges():
-    card = format_card(_alert(side="sell", exchange="kraken", symbol="ETHUSD"))
+    card = format_card(_alert(side="sell", exchange="kraken", symbol="KRAKEN_ETHUSD"))
+    # The pair as traders read it, beside its exchange: not DSView's KRAKEN_ETHUSD (Phase 5b).
     assert card.splitlines()[0] == "🐋 SELL · ETHUSD"
     assert card.splitlines()[2] == "Kraken · 10:16:57 UTC"
+    assert format_card(_alert(exchange="coinbase", symbol="COINBASE_SOLUSD")).splitlines()[::2] == [
+        "🐋 BUY · SOLUSD",
+        "Coinbase · 10:16:57 UTC",
+    ]
 
 
 def test_time_falls_back_to_detection_then_to_none():

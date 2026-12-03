@@ -18,7 +18,7 @@
 
 import { Plus } from "lucide-react";
 
-import { formatPrice, instrumentFor } from "../../lib/symbols.js";
+import { exchangeName, formatPrice, instrumentFor, marketName } from "../../lib/symbols.js";
 import { EMPTY_ROW, dayChange } from "../../lib/watchlist.js";
 import styles from "./RightPanel.module.css";
 import ToolbarButton from "./ToolbarButton.jsx";
@@ -31,7 +31,7 @@ const EMPTY_MESSAGES = {
   reconnecting: "Can't reach the whale feed. Retrying…",
 };
 
-// Notional is in the quote currency (USDT for every symbol so far), shown as dollars.
+// Notional is in the quote currency (USDT or USD for every symbol so far), shown as dollars.
 const usd = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
@@ -42,10 +42,15 @@ const usd = new Intl.NumberFormat("en-US", {
 const quantity = new Intl.NumberFormat("en-US", { maximumFractionDigits: 8 });
 const percent = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: "exceptZero" });
 
-/** "BTC $100K · ETH $50K · SOL $25K or more", from each symbol's threshold; else the newest alert's. */
+/**
+ * "BTC $100K · ETH $50K · SOL $25K or more", from each symbol's threshold
+ * (a coin listed on several exchanges once, while they agree); else the
+ * newest alert's.
+ */
 function thresholdsCaption(symbols, whaleTrades) {
   const listed = symbols.filter((entry) => entry.whaleThresholdUsd !== null);
-  if (listed.length > 0) return listed.map((entry) => `${entry.base} ${usd.format(entry.whaleThresholdUsd)}`).join(" · ") + " or more";
+  const parts = [...new Set(listed.map((entry) => `${entry.base} ${usd.format(entry.whaleThresholdUsd)}`))];
+  if (parts.length > 0) return parts.join(" · ") + " or more";
   const threshold = whaleTrades[0]?.threshold;
   return threshold ? `${usd.format(threshold)} or more` : null;
 }
@@ -111,7 +116,7 @@ export default function RightPanel({ symbols, symbol, onSymbolChange, watchlist,
               <WhaleTrade
                 key={`${trade.exchange}:${trade.symbol}:${trade.trade_id}`}
                 trade={trade}
-                decimals={instrumentFor(symbols, trade.symbol).priceDecimals}
+                instrument={instrumentFor(symbols, trade.symbol)}
               />
             ))}
           </ol>
@@ -130,13 +135,14 @@ function WatchlistRow({ instrument, row, current, onSelect }) {
         <button
           type="button"
           className={styles.symbolButton}
-          title={`Show ${instrument.symbol} on the chart`}
+          title={`Show ${marketName(instrument)} on the chart`}
           onClick={(event) => {
             event.stopPropagation(); // the row's own click would select it a second time
             onSelect();
           }}
         >
-          {instrument.symbol}
+          {instrument.displayName}
+          <span className={styles.exchange}>{exchangeName(instrument.exchange)}</span>
         </button>
       </td>
       <td className={styles.numeric}>{row.last === null ? "—" : formatPrice(row.last, instrument.priceDecimals)}</td>
@@ -147,7 +153,7 @@ function WatchlistRow({ instrument, row, current, onSelect }) {
   );
 }
 
-function WhaleTrade({ trade, decimals }) {
+function WhaleTrade({ trade, instrument }) {
   const isBuy = trade.side === "buy";
   const time = trade.event_time ?? trade.detected_at;
   return (
@@ -160,7 +166,8 @@ function WhaleTrade({ trade, decimals }) {
         {utcTime(time)}
       </time>
       <span className={styles.detail}>
-        {quantity.format(trade.quantity)} {trade.symbol} @ {formatPrice(trade.price, decimals)}
+        {quantity.format(trade.quantity)} {instrument.displayName} @ {formatPrice(trade.price, instrument.priceDecimals)} ·{" "}
+        {exchangeName(trade.exchange ?? instrument.exchange)}
       </span>
     </li>
   );
