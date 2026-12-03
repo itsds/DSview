@@ -82,7 +82,8 @@ def kline_candles(data_root: str, symbol: str, start: datetime, end: Optional[da
         if path.exists():
             for row in pq.read_table(path, columns=["window_start", *OHLCV, "trade_count"]).to_pylist():
                 minute = row["window_start"]
-                if row["trade_count"] and minute >= start and (end is None or minute < end):
+                traded = row["trade_count"] is None or row["trade_count"] > 0  # None: Coinbase's, which has no count
+                if traded and minute >= start and (end is None or minute < end):
                     candles[minute] = {name: row[name] for name in OHLCV}
         day += timedelta(days=1)
     return candles

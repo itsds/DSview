@@ -16,6 +16,8 @@ by value, so "97000.10000000" equals a live "97000.1"); upsert_candles()
 returns how many rows were inserted or changed and the oldest of them.
 Klines for minutes without a single trade are skipped: the live pipeline
 never makes such a candle, and the chart shows a gap there either way.
+Coinbase's candles carry no trade count (Phase 5b): theirs goes in as
+NULL, unknown, and doesn't wipe the count a live candle has for the minute.
 
 **Footprint.** replace_footprint() makes footprint_1m hold exactly a
 span's rows from the exchange's aggTrades (footprint_rows.py): changed
@@ -56,13 +58,17 @@ _STAGING_SQL = """
     CREATE TEMP TABLE IF NOT EXISTS candles_1m_incoming
         (LIKE candles_1m INCLUDING DEFAULTS) ON COMMIT DELETE ROWS
 """
+# What a conflicting row becomes: the exchange's values, but a trade count it
+# doesn't report (NULL: Coinbase's candles) keeps the one already there.
+_INCOMING = {c: f"EXCLUDED.{c}" for c in _VALUES}
+_INCOMING["trade_count"] = "COALESCE(EXCLUDED.trade_count, candles_1m.trade_count)"
 _UPSERT_SQL = f"""
     INSERT INTO candles_1m ({", ".join(_COLUMNS)})
     SELECT {", ".join(_COLUMNS)} FROM candles_1m_incoming
     ON CONFLICT (symbol, window_start) DO UPDATE SET
-        {", ".join(f"{c} = EXCLUDED.{c}" for c in _VALUES)}
+        {", ".join(f"{c} = {_INCOMING[c]}" for c in _VALUES)}
     WHERE ({", ".join(f"candles_1m.{c}" for c in _VALUES)})
-          IS DISTINCT FROM ({", ".join(f"EXCLUDED.{c}" for c in _VALUES)})
+          IS DISTINCT FROM ({", ".join(_INCOMING[c] for c in _VALUES)})
     RETURNING window_start
 """
 _BUMP_SQL = """
@@ -130,7 +136,9 @@ class CandleStore:
         (bronze_files.KLINES_SCHEMA; only the candle columns are used).
         Returns (rows inserted or changed, the oldest such window_start).
         """
-        traded = klines.filter(pc.greater(klines["trade_count"], 0))  # a minute without trades: no candle, as live
+        # A minute without trades: no candle, as live. A count that's unknown (Coinbase's) had trades.
+        counts = klines["trade_count"]
+        traded = klines.filter(pc.or_kleene(pc.is_null(counts), pc.greater(counts, 0)))
         rows = pa.table(
             {"symbol": pa.array([symbol] * traded.num_rows, pa.string()), **{c: traded[c] for c in _COLUMNS[1:]}}
         )

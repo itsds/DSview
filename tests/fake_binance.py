@@ -32,8 +32,25 @@ same trades, the way Binance's are, so candles built from either source
 must agree. `outages` are spans with neither trades nor klines (an exchange
 outage); `quiet` spans have no trades but zero-volume klines.
 
+It stands in for Coinbase and Kraken's public history too (Phase 5b),
+the three endpoints backfill/coinbase_rest.py and kraken_rest.py page, on
+paths that don't clash with Binance's, so one server answers all three
+exchanges: Coinbase Advanced Trade's 1-minute candles
+(/api/v3/brokerage/market/products/{id}/candles: start and end in
+seconds, both included, fewer than 350 a request, newest first, no candle
+for a minute without trades), Coinbase Exchange's trades
+(/products/{id}/trades: the newest, or `after` an id the ones below it,
+newest first, 1000 at most, `side` the maker's) and Kraken's
+(/0/public/Trades: `since` a time in nanoseconds, inclusive, 1000 at
+most, oldest first, `last` the last one's time, times as JSON numbers
+with seven decimals, errors in a 200). Their markets are the same
+synthetic market keyed by the exchange's own id (BTC-USD, BTC/USD), each
+of its aggregates one trade with the aggregate's id, so Coinbase's and
+Kraken's ids skip only where the market has no trades.
+
 In tests, as a fixture (`fake_binance`): start(), then point the backfill
-at `.url` (DSVIEW_BINANCE_REST_URL in a subprocess).
+at `.url` (DSVIEW_BINANCE_REST_URL in a subprocess; DSVIEW_COINBASE_REST_URL,
+DSVIEW_COINBASE_EXCHANGE_REST_URL and DSVIEW_KRAKEN_REST_URL for the others).
 
 By hand:
 
@@ -63,10 +80,17 @@ MINUTE_MS = 60_000
 TRADES_PER_MINUTE = 4
 
 # Prices near the real markets' for the symbols DSView ingests by default
-# (config/settings.py's SYMBOLS), so a dev-style stack on this fake looks
-# like them, footprint steps and decimals included; any other symbol (every
-# test's own) gets a level from its name, swinging $45 either way.
-REALISTIC_LEVELS = {"BTCUSDT": 97_000, "ETHUSDT": 3_500, "SOLUSDT": 180}
+# (config/settings.py's SYMBOLS, by each exchange's own id), so a dev-style
+# stack on this fake looks like them, footprint steps and decimals included;
+# any other symbol (every test's own) gets a level from its name, swinging
+# $45 either way.
+REALISTIC_LEVELS = {
+    "BTCUSDT": 97_000, "ETHUSDT": 3_500, "SOLUSDT": 180,
+    "BTC-USD": 97_030, "ETH-USD": 3_502, "SOL-USD": 180,  # Coinbase's
+    "BTC/USD": 96_980, "ETH/USD": 3_499, "SOL/USD": 180,  # Kraken's
+}
+# Markets whose tick is coarser than a cent: Kraken's BTC/USD ($0.10).
+TICK_CENTS = {"BTC/USD": 10}
 WEIGHTS = {"/api/v3/klines": 2, "/api/v3/aggTrades": 4}
 MAX_LIMIT = 1000
 
@@ -174,9 +198,11 @@ class SyntheticMarket:
         swing = max(2, level * 9 // 100) if symbol in REALISTIC_LEVELS else 9_000  # cents: about ±0.045% of a realistic level
         index = minute_ms // MINUTE_MS
         trades = []
+        tick = TICK_CENTS.get(symbol, 1)
         for j in range(self.trades_per_minute):
             agg_id = index * self.trades_per_minute + j
             cents = level * 100 + (index * 37 + j * 113) % swing - swing // 2
+            cents -= cents % tick
             quantity = Decimal(1 + (index * 7 + j * 3) % 13) / Decimal(1000)
             first = agg_id * 3
             trades.append(
@@ -239,6 +265,54 @@ class SyntheticMarket:
             minute += MINUTE_MS
 
 
+# ---------------------------------------------------------------------- #
+# Coinbase and Kraken: the same market's trades in their shapes
+# ---------------------------------------------------------------------- #
+
+COINBASE_CANDLES_PREFIX = "/api/v3/brokerage/market/products/"
+COINBASE_MAX_CANDLES = 349  # "number of candles requested should be less than 350"
+KRAKEN_TRADES_PATH = "/0/public/Trades"
+
+
+def coinbase_time_us(trade: Dict[str, Any]) -> int:
+    """A synthetic trade's time on Coinbase, Unix µs: its millisecond plus some microseconds."""
+    return trade["T"] * 1000 + trade["a"] * 7919 % 1000
+
+
+def coinbase_trade(trade: Dict[str, Any]) -> Dict[str, Any]:
+    """A synthetic trade as Coinbase Exchange's /trades gives it: side is the maker's, the fraction as short as it goes."""
+    micros = coinbase_time_us(trade)
+    seconds, fraction = divmod(micros, 1_000_000)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds))
+    if fraction:
+        stamp += "." + f"{fraction:06d}".rstrip("0")
+    return {
+        "trade_id": trade["a"],
+        "side": "buy" if trade["m"] else "sell",  # "m": the buyer was the maker
+        "size": trade["q"],
+        "price": trade["p"],
+        "time": stamp + "Z",
+    }
+
+
+def kraken_time_ns(trade: Dict[str, Any]) -> int:
+    """A synthetic trade's time on Kraken, Unix ns: its millisecond plus some hundreds of nanoseconds."""
+    return trade["T"] * 1_000_000 + trade["a"] * 7919 % 10_000 * 100
+
+
+def kraken_row(trade: Dict[str, Any]) -> str:
+    """A synthetic trade as Kraken's /0/public/Trades gives it, as JSON text: its time a number with seven decimals."""
+    seconds, rest = divmod(kraken_time_ns(trade), 1_000_000_000)
+    side = "s" if trade["m"] else "b"  # the taker's: a maker buyer means a taker seller
+    price = f"{Decimal(trade['p']):.5f}"
+    return f'["{price}","{trade["q"]}",{seconds}.{rest // 100:07d},"{side}","l","",{trade["a"]}]'
+
+
+def _plain(value: Decimal) -> str:
+    """Coinbase's candle numbers: no padding (\"97000.37\", \"0.004\")."""
+    return format(value.normalize(), "f")
+
+
 class _Server(ThreadingHTTPServer):
     # socketserver listens with a backlog of 5, and every request here is a new
     # connection (HTTP/1.0). A client opening more at once (the Futures poller's
@@ -281,7 +355,7 @@ class FakeBinance:
                 parsed = urlparse(self.path)
                 params = {key: values[-1] for key, values in parse_qs(parsed.query).items()}
                 status, headers, body = fake.answer(parsed.path, params)
-                data = json.dumps(body).encode()
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()  # bytes: JSON already
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -308,6 +382,11 @@ class FakeBinance:
         with self._lock:
             self.failures.extend([(status, headers, body)] * count)
 
+    def fail_next_with(self, status: int, body: Any, count: int = 1) -> None:
+        """Answer the next `count` requests with `status` and `body` (Kraken's errors come in a 200)."""
+        with self._lock:
+            self.failures.extend([(status, {}, body)] * count)
+
     def fail_matching(self, predicate: Callable[[str, Dict[str, str]], bool], status: int) -> None:
         """Fail every request `predicate(path, params)` picks with `status`, until `rules` is cleared."""
         with self._lock:
@@ -331,6 +410,12 @@ class FakeBinance:
                     return status, headers, {"code": -1000, "msg": f"fake failure {status}"}
         if path in FUTURES_PATHS:
             return self._ratios(FUTURES_PATHS[path], params, headers)
+        if path.startswith(COINBASE_CANDLES_PREFIX) and path.endswith("/candles"):
+            return self._coinbase_candles(path[len(COINBASE_CANDLES_PREFIX) : -len("/candles")], params, headers)
+        if path.startswith("/products/") and path.endswith("/trades"):
+            return self._coinbase_trades(path[len("/products/") : -len("/trades")], params, headers)
+        if path == KRAKEN_TRADES_PATH:
+            return self._kraken_trades(params, headers)
         if path not in WEIGHTS:
             return 404, headers, {"code": -1000, "msg": "Not Found"}
         symbol = params.get("symbol", "")
@@ -370,6 +455,68 @@ class FakeBinance:
             if len(rows) == limit:
                 break
         return 200, headers, rows
+
+    def _coinbase_candles(self, product: str, params: Dict[str, str], headers: Dict[str, str]) -> Tuple[int, Dict[str, str], Any]:
+        if not product.endswith("-USD"):
+            return 400, headers, {"error": "INVALID_ARGUMENT", "error_details": "ProductID is invalid", "message": "ProductID is invalid"}
+        if params.get("granularity") != "ONE_MINUTE":
+            return 400, headers, {"error": "INVALID_ARGUMENT", "message": "the fake knows ONE_MINUTE only"}
+        start, end = int(params["start"]) * 1000, int(params["end"]) * 1000
+        if (end - start) // MINUTE_MS + 1 > COINBASE_MAX_CANDLES:
+            message = "number of candles requested should be less than 350"
+            return 400, headers, {"error": "INVALID_ARGUMENT", "error_details": message, "message": message}
+        candles = []
+        for kline in self.market.klines_between(product, start, min(end, self._now_ms()) + 1):
+            if kline[8] == 0:
+                continue  # Coinbase has no candle for a minute without trades
+            candles.append(
+                {
+                    "start": str(kline[0] // 1000),
+                    "low": _plain(Decimal(kline[3])),
+                    "high": _plain(Decimal(kline[2])),
+                    "open": _plain(Decimal(kline[1])),
+                    "close": _plain(Decimal(kline[4])),
+                    "volume": _plain(Decimal(kline[5])),
+                }
+            )
+        return 200, headers, {"candles": candles[::-1]}  # newest first
+
+    def _coinbase_trades(self, product: str, params: Dict[str, str], headers: Dict[str, str]) -> Tuple[int, Dict[str, str], Any]:
+        if not product.endswith("-USD"):
+            return 404, headers, {"message": "NotFound"}
+        limit = min(int(params.get("limit", 100)), MAX_LIMIT)
+        now = self._now_ms()
+        below = int(params["after"]) if "after" in params else None
+        minute = now // MINUTE_MS * MINUTE_MS
+        if below is not None:
+            minute = min(minute, (below - 1) // self.market.trades_per_minute * MINUTE_MS)
+        rows: List[Dict[str, Any]] = []
+        empty = 0
+        while len(rows) < limit and minute >= 0 and empty < 20_000:  # two weeks without a trade: the market's start
+            trades = [t for t in self.market.trades_in_minute(product, minute) if t["T"] <= now and (below is None or t["a"] < below)]
+            empty = 0 if trades else empty + 1
+            rows.extend(coinbase_trade(t) for t in reversed(trades))
+            minute -= MINUTE_MS
+        return 200, headers, rows[:limit]  # newest first
+
+    def _kraken_trades(self, params: Dict[str, str], headers: Dict[str, str]) -> Tuple[int, Dict[str, str], Any]:
+        pair = params.get("pair", "")
+        if not pair.endswith("/USD"):
+            return 200, headers, {"error": ["EQuery:Unknown asset pair"]}
+        count = min(int(params.get("count", 1000)), MAX_LIMIT)
+        since = int(params["since"])  # ns; the backfill always sends one
+        now = self._now_ms()
+        minute = since // 1_000_000 // MINUTE_MS * MINUTE_MS
+        rows: List[str] = []
+        last = since
+        while len(rows) < count and minute <= now:
+            for trade in self.market.trades_in_minute(pair, minute):
+                if kraken_time_ns(trade) >= since and trade["T"] <= now and len(rows) < count:
+                    rows.append(kraken_row(trade))
+                    last = kraken_time_ns(trade)
+            minute += MINUTE_MS
+        body = f'{{"error":[],"result":{{{json.dumps(pair)}:[{",".join(rows)}],"last":"{last}"}}}}'
+        return 200, headers, body.encode()
 
     def _now_ms(self) -> int:
         if self.clock is not None:

@@ -62,7 +62,8 @@ AGG_TRADES = "agg_trades"
 SOURCES = (TRADES, AGG_TRADES)
 
 # What every table this module yields holds, in this order. The trade's
-# symbol is the caller's, and its exchange "binance" (Bronze's only one).
+# symbol is the caller's, and its exchange the row's own (Binance's,
+# Coinbase's or Kraken's since Phase 5b).
 TIMESTAMP = pa.timestamp("us", tz="UTC")
 TRADE_SCHEMA = pa.schema(
     [

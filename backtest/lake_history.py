@@ -96,7 +96,9 @@ def read_minutes(data_root: str, symbol: str) -> Minutes:
     tables = []
     for day in kline_days(data_root, symbol):
         table = pq.read_table(day_path(data_root, KLINES, symbol, day), columns=_KLINE_COLUMNS)
-        table = table.filter(pc.greater(table["trade_count"], 0))
+        # Zero-trade minutes out (Spark never saw them); an unknown count (Coinbase's candles) had trades.
+        counts = table["trade_count"]
+        table = table.filter(pc.or_kleene(pc.is_null(counts), pc.greater(counts, 0)))
         tables.append(table)
     if not tables:
         raise NoHistory(

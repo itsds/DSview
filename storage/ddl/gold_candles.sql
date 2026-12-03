@@ -22,9 +22,13 @@ CREATE TABLE IF NOT EXISTS candles_1m (
     low           NUMERIC(38, 18)  NOT NULL,
     close         NUMERIC(38, 18)  NOT NULL,
     volume        NUMERIC(38, 18)  NOT NULL,
-    trade_count   INTEGER          NOT NULL,
+    trade_count   INTEGER,         -- NULL: unknown (a Coinbase candle from its REST API, Phase 5b)
     PRIMARY KEY (symbol, window_start)
 );
+
+-- Tables made before Phase 5b had trade_count NOT NULL; dropping it again
+-- is a no-op, so init_db.py can rerun this.
+ALTER TABLE candles_1m ALTER COLUMN trade_count DROP NOT NULL;
 
 -- Backend queries will always be "most recent N candles for this symbol".
 CREATE INDEX IF NOT EXISTS idx_candles_1m_symbol_window_start
