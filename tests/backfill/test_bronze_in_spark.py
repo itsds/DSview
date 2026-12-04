@@ -46,7 +46,7 @@ async def test_spark_reads_both_bronze_datasets_and_their_candles_agree(
     assert trades.schema["event_time"].dataType == TimestampType()
     assert klines.count() == 1440 + 45
 
-    built = build_candles(trades.select("symbol", "event_time", "price", "quantity")).alias("built")
+    built = build_candles(trades.select("symbol", "event_time", F.col("agg_trade_id").cast("string").alias("trade_id"), "price", "quantity")).alias("built")
     joined = built.join(klines.alias("kline"), ["symbol", "window_start"], "full_outer")
     mismatches = joined.where(
         F.col("kline.open").isNull()
