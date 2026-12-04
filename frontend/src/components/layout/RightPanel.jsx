@@ -161,13 +161,17 @@ function WhaleTrade({ trade, instrument }) {
       <span className={styles.side} data-side={isBuy ? "buy" : "sell"}>
         {isBuy ? "Buy" : "Sell"}
       </span>
-      <span className={styles.notional}>{usd.format(trade.notional)}</span>
+      {/* The exchange beside the notional, not at the end of the detail line, where a
+          quantity with Coinbase's eight decimals pushed it out of sight. */}
+      <span className={styles.notional}>
+        {usd.format(trade.notional)}
+        <span className={styles.exchange}>{exchangeName(trade.exchange ?? instrument.exchange)}</span>
+      </span>
       <time className={styles.time} dateTime={time}>
         {utcTime(time)}
       </time>
       <span className={styles.detail}>
-        {quantity.format(trade.quantity)} {instrument.displayName} @ {formatPrice(trade.price, instrument.priceDecimals)} ·{" "}
-        {exchangeName(trade.exchange ?? instrument.exchange)}
+        {quantity.format(trade.quantity)} {instrument.displayName} @ {formatPrice(trade.price, instrument.priceDecimals)}
       </span>
     </li>
   );
