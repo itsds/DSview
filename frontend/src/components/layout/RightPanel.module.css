@@ -82,6 +82,14 @@
   font-weight: 600;
 }
 
+/* The market's exchange beside its pair: three exchanges list BTC. */
+.exchange {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+
 .table td[data-tone="up"] {
   color: var(--color-up);
 }

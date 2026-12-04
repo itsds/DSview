@@ -3,9 +3,11 @@ main.py
 
 Ingestion service entrypoint.
 
-Wires exchange clients to the Kafka producer and runs them concurrently.
-This is deliberately the only place that imports both a concrete exchange
-client (BinanceClient) and the producer — base_client.py and the clients
+Wires exchange clients to the Kafka producer and runs them concurrently:
+one client per exchange SYMBOLS has markets on (config/settings.py's
+INSTRUMENTS says which), each on its own connection, so one exchange's
+outage never touches another's trades. This is deliberately the only
+place that imports both the concrete exchange clients and the producer — base_client.py and the clients
 themselves stay decoupled from Kafka, as documented in producer.py.
 
 Author: @DS
@@ -16,14 +18,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
-from typing import List
+from typing import Dict, List, Type
 
-from config.settings import KAFKA_BOOTSTRAP_SERVERS, PIPELINE, SYMBOLS, uncatalogued
+from config.settings import KAFKA_BOOTSTRAP_SERVERS, PIPELINE, SYMBOLS, symbols_on, uncatalogued
 
 from base_client import BaseExchangeClient
 from binance_client import BinanceClient
+from coinbase_client import CoinbaseClient
+from kraken_client import KrakenClient
 from producer import MarketDataProducer
-from schema import MarketEvent
+from schema import Exchange, MarketEvent
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,11 +49,17 @@ async def run() -> None:
     async def on_event(event: MarketEvent) -> None:
         await producer.send(event)
 
-    clients: List[BaseExchangeClient] = [
-        BinanceClient(symbols=SYMBOLS, on_event=on_event),
-        # Coinbase/Kraken clients get added here once their adapters exist —
-        # base_client.py's contract means no other file needs to change.
-    ]
+    adapters: Dict[str, Type[BaseExchangeClient]] = {
+        Exchange.BINANCE.value: BinanceClient,
+        Exchange.COINBASE.value: CoinbaseClient,
+        Exchange.KRAKEN.value: KrakenClient,
+    }
+    clients: List[BaseExchangeClient] = []
+    for exchange, client_class in adapters.items():
+        symbols = symbols_on(exchange, SYMBOLS)
+        if symbols:
+            logger.info("%s: %s", exchange, ", ".join(symbols))
+            clients.append(client_class(symbols=symbols, on_event=on_event))
 
     stop_event = asyncio.Event()
 

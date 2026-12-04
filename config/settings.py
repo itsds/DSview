@@ -86,11 +86,19 @@ def _env_decimal_map(name: str) -> Dict[str, Decimal]:
 
 # --- Deployment settings (DSVIEW_* overridable) ------------------------------
 
-# Symbols ingestion subscribes to (Phase 5a's kickoff decision 1:
-# docs/ROADMAP.md), and the ones the backfill, the Futures poller and the
-# chart's watchlist cover. Each should be in INSTRUMENTS (below), which says
-# how to show it and how wide its footprint's rows are. DSVIEW_SYMBOLS="BTCUSDT,ETHUSDT"
-SYMBOLS: List[str] = _env_list("SYMBOLS", ["BTCUSDT", "ETHUSDT", "SOLUSDT"])
+# Markets ingestion subscribes to (Phase 5a's kickoff decision 1, Phase 5b's
+# 2: docs/ROADMAP.md), on whichever exchange INSTRUMENTS (below) says each
+# trades on, and the ones the backfill, the Futures poller and the chart's
+# watchlist cover. Each should be in INSTRUMENTS, which also says how to
+# show it and how wide its footprint's rows are. DSVIEW_SYMBOLS="BTCUSDT,COINBASE_BTCUSD"
+SYMBOLS: List[str] = _env_list(
+    "SYMBOLS",
+    [
+        "BTCUSDT", "ETHUSDT", "SOLUSDT",
+        "COINBASE_BTCUSD", "COINBASE_ETHUSD", "COINBASE_SOLUSD",
+        "KRAKEN_BTCUSD", "KRAKEN_ETHUSD", "KRAKEN_SOLUSD",
+    ],
+)
 
 # Redpanda's external listener, for processes on the host (see
 # docker-compose.yml for why containers use redpanda:9093 instead).
@@ -123,14 +131,22 @@ _LAKE_ROOT: str = _env("DATA_ROOT", str(REPO_ROOT / "storage" / "data"))
 # streaming/jobs/whale_detector.py flags a trade, per symbol (Phase 5a):
 # use whale_threshold_usd(). A big trade in BTC is a common one in SOL, so
 # one threshold for every symbol would flood the panel with one and starve
-# it of the other. DSVIEW_WHALE_THRESHOLDS_USD="ETHUSDT=75000,SOLUSDT=20000"
-# overrides some or all of the defaults; DSVIEW_WHALE_THRESHOLD_USD is the
-# threshold for a symbol without one of its own.
+# it of the other. A coin's threshold is the same on every exchange (Phase
+# 5b's kickoff), USD and USDT alike. DSVIEW_WHALE_THRESHOLDS_USD=
+# "ETHUSDT=75000,KRAKEN_SOLUSD=20000" overrides some or all of the defaults;
+# DSVIEW_WHALE_THRESHOLD_USD is the threshold for a symbol without one of
+# its own.
 WHALE_THRESHOLD_USD: Decimal = Decimal(_env("WHALE_THRESHOLD_USD", "100000"))
 WHALE_THRESHOLDS_USD: Dict[str, Decimal] = {
     "BTCUSDT": Decimal("100000"),
     "ETHUSDT": Decimal("50000"),
     "SOLUSDT": Decimal("25000"),
+    "COINBASE_BTCUSD": Decimal("100000"),
+    "COINBASE_ETHUSD": Decimal("50000"),
+    "COINBASE_SOLUSD": Decimal("25000"),
+    "KRAKEN_BTCUSD": Decimal("100000"),
+    "KRAKEN_ETHUSD": Decimal("50000"),
+    "KRAKEN_SOLUSD": Decimal("25000"),
     **_env_decimal_map("WHALE_THRESHOLDS_USD"),
 }
 
@@ -164,6 +180,16 @@ BINANCE_REST_URL: str = _env("BINANCE_REST_URL", "https://api.binance.com")
 # for the long/short ratios (Phase 4c; public market data, no key). The
 # tests point it at the same fake server. DSVIEW_BINANCE_FUTURES_REST_URL
 BINANCE_FUTURES_REST_URL: str = _env("BINANCE_FUTURES_REST_URL", "https://fapi.binance.com")
+
+# Coinbase's and Kraken's public REST APIs, which backfill/ pages history
+# from (Phase 5b; public market data, no key): Coinbase Advanced Trade's
+# candles, Coinbase Exchange's trades (paged by trade id, so no trade is
+# split across pages by a time cursor) and Kraken's trades. The tests point all three at the same fake
+# server as Binance's. DSVIEW_COINBASE_REST_URL, DSVIEW_COINBASE_EXCHANGE_REST_URL,
+# DSVIEW_KRAKEN_REST_URL
+COINBASE_REST_URL: str = _env("COINBASE_REST_URL", "https://api.coinbase.com")
+COINBASE_EXCHANGE_REST_URL: str = _env("COINBASE_EXCHANGE_REST_URL", "https://api.exchange.coinbase.com")
+KRAKEN_REST_URL: str = _env("KRAKEN_REST_URL", "https://api.kraken.com")
 
 
 # --- Pipeline contract (not overridable) -------------------------------------
@@ -353,7 +379,18 @@ class Instrument:
     """
     One market DSView ingests, as everything downstream of ingestion knows
     it (Phase 5a): `symbol` is its id in every Kafka key, Redis key,
-    Postgres row, Parquet partition and URL.
+    Postgres row, Parquet partition and URL. A Binance spot market's id is
+    its Binance name (BTCUSDT); every other exchange's is the exchange's
+    name, an underscore and the pair (COINBASE_BTCUSD, Phase 5b's kickoff
+    decision 1), which can't collide with a Binance name (never an
+    underscore) or another exchange's. `exchange` is ingestion/schema.py's
+    Exchange value, and `exchange_symbol` the market's name on that
+    exchange (BTC-USD on Coinbase, BTC/USD on Kraken): only ingestion and
+    the backfill, which talk to the exchange, use it.
+
+    `ratio_symbol` is the Binance USDⓈ-M perpetual whose long/short ratios
+    the chart shows for the market (Phase 5b's decision 4): the market's
+    own name on Binance, its coin's USDT perpetual elsewhere.
 
     `price_decimals` is how many decimals its prices are shown with (the
     exchange's tick size). `footprint_step` is the price step footprint_1m
@@ -376,6 +413,23 @@ class Instrument:
     quote: str
     price_decimals: int
     footprint_step: Decimal
+    exchange_symbol: str = ""  # empty: the same as `symbol` (Binance's)
+    ratio_symbol: str = ""  # empty: the same as `symbol` (Binance's)
+
+    @property
+    def native_symbol(self) -> str:
+        """The market's name on its exchange."""
+        return self.exchange_symbol or self.symbol
+
+    @property
+    def ratios_from(self) -> str:
+        """The Binance perpetual whose long/short ratios the market shows."""
+        return self.ratio_symbol or self.symbol
+
+    @property
+    def display_name(self) -> str:
+        """The pair as the chart and the Telegram card show it, beside the exchange: BTCUSDT, BTCUSD."""
+        return f"{self.base}{self.quote}" if self.quote else self.symbol
 
 
 INSTRUMENTS: Dict[str, Instrument] = {
@@ -384,6 +438,14 @@ INSTRUMENTS: Dict[str, Instrument] = {
         Instrument("BTCUSDT", "binance", "BTC", "USDT", price_decimals=2, footprint_step=Decimal("1")),
         Instrument("ETHUSDT", "binance", "ETH", "USDT", price_decimals=2, footprint_step=Decimal("0.1")),
         Instrument("SOLUSDT", "binance", "SOL", "USDT", price_decimals=2, footprint_step=Decimal("0.01")),
+        # Phase 5b: each coin's footprint step as on Binance; decimals the
+        # exchange's tick (Kraken's BTC/USD moves in $0.10).
+        Instrument("COINBASE_BTCUSD", "coinbase", "BTC", "USD", 2, Decimal("1"), "BTC-USD", "BTCUSDT"),
+        Instrument("COINBASE_ETHUSD", "coinbase", "ETH", "USD", 2, Decimal("0.1"), "ETH-USD", "ETHUSDT"),
+        Instrument("COINBASE_SOLUSD", "coinbase", "SOL", "USD", 2, Decimal("0.01"), "SOL-USD", "SOLUSDT"),
+        Instrument("KRAKEN_BTCUSD", "kraken", "BTC", "USD", 1, Decimal("1"), "BTC/USD", "BTCUSDT"),
+        Instrument("KRAKEN_ETHUSD", "kraken", "ETH", "USD", 2, Decimal("0.1"), "ETH/USD", "ETHUSDT"),
+        Instrument("KRAKEN_SOLUSD", "kraken", "SOL", "USD", 2, Decimal("0.01"), "SOL/USD", "SOLUSDT"),
     )
 }
 
@@ -413,6 +475,16 @@ def footprint_step(symbol: str) -> Decimal:
 def uncatalogued(symbols: List[str]) -> List[str]:
     """Which of `symbols` INSTRUMENTS doesn't list (and so get the defaults)."""
     return [symbol for symbol in symbols if symbol not in INSTRUMENTS]
+
+
+def symbols_on(exchange: str, symbols: List[str]) -> List[str]:
+    """Which of `symbols` trade on `exchange` (an unlisted symbol is Binance's), in order."""
+    return [symbol for symbol in symbols if instrument(symbol).exchange == exchange]
+
+
+def ratio_symbols(symbols: List[str]) -> List[str]:
+    """The Binance perpetuals whose ratios `symbols` show, each once, in order (Phase 5b)."""
+    return list(dict.fromkeys(instrument(symbol).ratios_from for symbol in symbols))
 
 
 # The chart timeframes the footprint is served on (Phase 3's decision 4):

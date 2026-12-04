@@ -1,10 +1,11 @@
 """
 bronze_files.py
 
-Bronze's backfilled datasets: what history_backfill.py fetched from
-Binance, kept raw (unaggregated, every column Binance gives) as Parquet,
-the durable copy that replay and backtests (Phase 4) and the footprint's
-history (Phase 3b) read, and that candles_1m can be reloaded from.
+Bronze's backfilled datasets: what history_backfill.py fetched from each
+exchange, kept raw (unaggregated, every column the exchange gives) as
+Parquet, the durable copy that replay and backtests (Phase 4) and the
+footprint's history (Phase 3b) read, and that candles_1m can be reloaded
+from.
 
     DATA_ROOT/bronze/klines_1m/symbol=BTCUSDT/date=2026-11-20/klines.parquet
     DATA_ROOT/bronze/agg_trades/symbol=BTCUSDT/date=2026-11-20/agg_trades.parquet
@@ -27,6 +28,17 @@ Each file records the span it covers in its Parquet metadata
 would fetch, and refetches a day it only has part of (today's, say). That
 is what makes reruns safe and cheap: no duplicate rows, nothing fetched
 twice.
+
+**Every exchange in one layout** (Phase 5b), told apart by the `exchange`
+column and the symbol (COINBASE_BTCUSD, ...). Coinbase and Kraken report
+single trades, not Binance's aggregates: each is a row of `agg_trades` on
+its own (first and last trade id its own, `is_best_match` null), which is
+all the footprint and replay need. Within the days whose trades the
+backfill fetches, both exchanges' candles are built from those trades
+(trade_klines.py): Kraken's API keeps only 12 hours of candles, and
+Coinbase's don't match its own trades. Beyond them, Coinbase's candles are
+its own, without trade count or taker volume (null). A file's
+`dsview.source` metadata says where its rows came from (`source()`).
 
 Author: @DS
 """
@@ -91,7 +103,7 @@ class Dataset:
     file_name: str
     schema: pa.Schema
     page_columns: Tuple[str, ...]
-    source: str
+    source: str  # Binance's; other exchanges name their own (history_backfill.py)
 
 
 KLINES = Dataset("klines_1m", "klines.parquet", KLINES_SCHEMA, KLINE_COLUMNS, "binance-rest-klines-1m")
@@ -111,22 +123,36 @@ def coverage(path: Path) -> Optional[Tuple[int, int]]:
         return None
 
 
+def source(path: Path) -> Optional[str]:
+    """Where a day file's rows came from (its `dsview.source`), or None if there's no readable file."""
+    try:
+        value = (pq.read_schema(path).metadata or {}).get(_SOURCE)
+    except (FileNotFoundError, pa.ArrowInvalid):
+        return None
+    return value.decode() if value is not None else None
+
+
 def covers(path: Path, start_ms: int, end_ms: int) -> bool:
     span = coverage(path)
     return span is not None and span[0] <= start_ms and span[1] >= end_ms
 
 
-def page_table(dataset: Dataset, page: Page, exchange: str = "binance") -> pa.Table:
-    """A normalized page (binance_rest.py's columns) as a table in the dataset's schema."""
+def page_table(dataset: Dataset, page: Page, exchange: str = "binance", time_factor_us: int = 1000) -> pa.Table:
+    """
+    A normalized page (binance_rest.py's columns) as a table in the
+    dataset's schema. `time_factor_us` is what the page's times are in:
+    1000 for Binance's milliseconds, 1 for microseconds (Coinbase, Kraken).
+    """
     size = len(page[dataset.page_columns[0]])
     arrays = []
     for field in dataset.schema:
         if field.name == "exchange":
             arrays.append(pa.array([exchange] * size, pa.string()))
         elif field.name == "window_end":
-            arrays.append(pa.array([start * 1000 + 60_000_000 for start in page["window_start"]], pa.int64()).cast(_TIMESTAMP))
+            ends = [start * time_factor_us + 60_000_000 for start in page["window_start"]]
+            arrays.append(pa.array(ends, pa.int64()).cast(_TIMESTAMP))
         elif field.type == _TIMESTAMP:
-            arrays.append(pa.array([ms * 1000 for ms in page[field.name]], pa.int64()).cast(_TIMESTAMP))
+            arrays.append(pa.array([t * time_factor_us for t in page[field.name]], pa.int64()).cast(_TIMESTAMP))
         elif field.type == _DECIMAL:
             arrays.append(pa.array(page[field.name], pa.string()).cast(_DECIMAL))
         else:
@@ -137,13 +163,13 @@ def page_table(dataset: Dataset, page: Page, exchange: str = "binance") -> pa.Ta
 class DayWriter:
     """Writes one day file a table at a time; commit() puts it in place, abandon() leaves the old one."""
 
-    def __init__(self, path: Path, dataset: Dataset, start_ms: int, end_ms: int) -> None:
+    def __init__(self, path: Path, dataset: Dataset, start_ms: int, end_ms: int, source: Optional[str] = None) -> None:
         self.path = path
         self.rows = 0
         path.parent.mkdir(parents=True, exist_ok=True)
         self._tmp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
         schema = dataset.schema.with_metadata(
-            {_COVERS_FROM: str(start_ms), _COVERS_UNTIL: str(end_ms), _SOURCE: dataset.source}
+            {_COVERS_FROM: str(start_ms), _COVERS_UNTIL: str(end_ms), _SOURCE: source or dataset.source}
         )
         self._writer = pq.ParquetWriter(self._tmp, schema)
 
@@ -162,9 +188,11 @@ class DayWriter:
 
 
 @contextmanager
-def day_writer(data_root: str, dataset: Dataset, symbol: str, day: date, start_ms: int, end_ms: int) -> Iterator[DayWriter]:
+def day_writer(
+    data_root: str, dataset: Dataset, symbol: str, day: date, start_ms: int, end_ms: int, source: Optional[str] = None
+) -> Iterator[DayWriter]:
     """A DayWriter committed when the block finishes, abandoned if it raises (or is cancelled)."""
-    writer = DayWriter(day_path(data_root, dataset, symbol, day), dataset, start_ms, end_ms)
+    writer = DayWriter(day_path(data_root, dataset, symbol, day), dataset, start_ms, end_ms, source)
     try:
         yield writer
     except BaseException:

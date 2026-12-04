@@ -20,6 +20,7 @@ import ToolbarButton, { ToolbarDivider } from "./ToolbarButton.jsx";
 
 export default function TopBar({
   symbol,
+  exchange = null,
   timeframe,
   onTimeframeChange,
   onIndicatorsClick,
@@ -33,7 +34,10 @@ export default function TopBar({
         DS<span className={styles.brandAccent}>View</span>
       </span>
       <ToolbarDivider />
-      <span className={styles.symbol}>{symbol}</span>
+      <span className={styles.symbol}>
+        {symbol}
+        {exchange && <span className={styles.exchange}>{exchange}</span>}
+      </span>
       <ToolbarDivider />
       <div className={styles.group} role="group" aria-label="Timeframe">
         {TIMEFRAMES.map(({ id }) => (

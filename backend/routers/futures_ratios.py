@@ -9,6 +9,12 @@ futures_ratios.py announces them on Redis. Live only: the replay has no
 Futures feed, so there's no `?pipeline=`; a replayed chart asks for live's
 ratios of its bars.
 
+The perpetual is the symbol's own on Binance, and its coin's USDT
+perpetual on another exchange (Phase 5b's kickoff decision 4: Binance has
+no Futures for COINBASE_BTCUSD, so its chart shows BTCUSDT's ratios):
+config/settings.py's `instrument(symbol).ratios_from`. Every route takes
+the chart's symbol and reads the perpetual's rows; a message says both.
+
 - `GET /futures-ratios/{symbol}?timeframe=1h&start=…&end=…`: every bar from
   `start` to `end` (`end` defaults to now; both widened to whole bars), at
   most MAX_BARS, oldest first, bars without any ratio left out:
@@ -30,7 +36,8 @@ ratios of its bars.
   then every bar whose ratios change, rolled up again from Postgres as each
   change is announced (a period every 5 minutes, live), each
 
-      {"symbol": "BTCUSDT", "timeframe": "1h", "window_start": "...", "ratios": {...}}
+      {"symbol": "COINBASE_BTCUSD", "perpetual": "BTCUSDT", "timeframe": "1h",
+       "window_start": "...", "ratios": {...}}
 
   Usually the bar in progress; after the poller catches up, up to
   MAX_PUSH_BARS bars, oldest first, so place each by window_start. Pushes
@@ -49,7 +56,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, WebSocket, status
 
-from config.settings import FUTURES_RATIO_PERIOD, LIVE_PIPELINE, TIMEFRAMES
+from config.settings import FUTURES_RATIO_PERIOD, LIVE_PIPELINE, TIMEFRAMES, instrument
 
 from postgres_client import FuturesRatioReader
 from redis_client import CandleRedisReader
@@ -108,7 +115,7 @@ def get_futures_ratios(symbol: str, start: datetime, end: datetime | None = None
 
     reader = _reader()
     try:
-        return reader.get_bars(symbol, bar, start, end)
+        return reader.get_bars(instrument(symbol).ratios_from, bar, start, end)
     finally:
         reader.close()
 
@@ -138,19 +145,20 @@ async def futures_ratio_updates(websocket: WebSocket, symbol: str, timeframe: st
 async def _push_ratios(websocket: WebSocket, redis: CandleRedisReader, symbol: str, timeframe: str) -> None:
     """Send the newest bar, if any, then every bar each announced change touches."""
     bar = TIMEFRAMES[timeframe]
-    updates = redis.subscribe_futures_ratio_updates(symbol)
+    perpetual = instrument(symbol).ratios_from
+    updates = redis.subscribe_futures_ratio_updates(perpetual)
     try:
         await updates.__anext__()  # subscribed: a change from here on is pushed, so read the newest bar now
-        newest = await asyncio.to_thread(_newest_bar, symbol, bar)
+        newest = await asyncio.to_thread(_newest_bar, perpetual, bar)
         if newest is not None:
-            await websocket.send_text(_message(symbol, timeframe, newest))
+            await websocket.send_text(_message(symbol, perpetual, timeframe, newest))
         async for update in updates:
             change = json.loads(update)
             first = _bar_floor(datetime.fromisoformat(change["first_period"]), bar)
             last = _bar_floor(datetime.fromisoformat(change["last_period"]), bar)
             first = max(first, last - (MAX_PUSH_BARS - 1) * bar)
-            for changed in await asyncio.to_thread(_bars, symbol, bar, first, last + bar):
-                await websocket.send_text(_message(symbol, timeframe, changed))
+            for changed in await asyncio.to_thread(_bars, perpetual, bar, first, last + bar):
+                await websocket.send_text(_message(symbol, perpetual, timeframe, changed))
     finally:
         await updates.aclose()
 
@@ -176,7 +184,13 @@ def _bars(symbol: str, bar: timedelta, start: datetime, end: datetime) -> list[d
         reader.close()
 
 
-def _message(symbol: str, timeframe: str, bar: dict) -> str:
+def _message(symbol: str, perpetual: str, timeframe: str, bar: dict) -> str:
     return json.dumps(
-        {"symbol": symbol, "timeframe": timeframe, "window_start": bar["window_start"].isoformat(), "ratios": bar["ratios"]}
+        {
+            "symbol": symbol,
+            "perpetual": perpetual,
+            "timeframe": timeframe,
+            "window_start": bar["window_start"].isoformat(),
+            "ratios": bar["ratios"],
+        }
     )

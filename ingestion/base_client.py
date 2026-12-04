@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from typing import Awaitable, Callable, List, Optional
+from typing import Awaitable, Callable, List, Optional, Sequence, Union
 
 import websockets
 from websockets.exceptions import ConnectionClosed
@@ -41,8 +41,9 @@ class BaseExchangeClient(ABC):
     Subclasses must implement:
       - ws_url: the endpoint to connect to (may already encode subscribed
         streams, as Binance's combined-stream URL does)
-      - build_subscription_message: return a message to send immediately
-        after connecting, or None if the URL itself handles subscription
+      - build_subscription_message: return a message (or several) to send
+        immediately after connecting, or None if the URL itself handles
+        subscription
       - parse_message: normalize one raw WebSocket frame into zero or more
         MarketEvent instances
     """
@@ -72,10 +73,11 @@ class BaseExchangeClient(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def build_subscription_message(self) -> Optional[str]:
+    def build_subscription_message(self) -> Union[None, str, Sequence[str]]:
         """
-        Return a JSON string to send right after connecting, or None if
-        no explicit subscribe step is required (e.g. combined-stream URLs).
+        Return a JSON string to send right after connecting, several to
+        send in order (Coinbase takes one per channel), or None if no
+        explicit subscribe step is required (e.g. combined-stream URLs).
         """
         raise NotImplementedError
 
@@ -132,8 +134,10 @@ class BaseExchangeClient(ABC):
         logger.info("%s: connecting to %s", self.__class__.__name__, self.ws_url)
         async with websockets.connect(self.ws_url, ping_interval=20, ping_timeout=20) as ws:
             self._ws = ws
-            subscribe_msg = self.build_subscription_message()
-            if subscribe_msg is not None:
+            subscribe_msgs = self.build_subscription_message()
+            if isinstance(subscribe_msgs, str):
+                subscribe_msgs = [subscribe_msgs]
+            for subscribe_msg in subscribe_msgs or ():
                 await ws.send(subscribe_msg)
                 logger.debug("%s: sent subscription %s", self.__class__.__name__, subscribe_msg)
 

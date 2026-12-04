@@ -39,6 +39,14 @@ candle_aggregator.py, ingestion, and Redpanda alongside this.
   aggregation to Redis/Postgres for live serving, where seeing a window
   refine in real time — not just its final value — is the whole point;
   that's why Gold can't just read from candle_aggregator.py's output.
+  Its open-window state is in its checkpoint, typed by the aggregation:
+  when Phase 5b ordered open and close by time and then trade id
+  (candle_windowing.py), an older checkpoint failed the query at start
+  (StateSchemaNotCompatible). Gold's candles start afresh by deleting
+  `_checkpoints/gold/candles_1m` and moving `gold/candles_1m` aside, for
+  the same reason as Silver's directory: its sink log would skip the new
+  query's first batches. Readers (replay/compare.py, the Gold indicator
+  query below) then see only the new directory.
 - **Gold indicators** (`gold/indicators`, partitioned by symbol and
   timeframe): EMA 20, 50 and 200 on every timeframe, computed by the same
   engine jobs/indicators.py runs live (indicator_state.py), but in

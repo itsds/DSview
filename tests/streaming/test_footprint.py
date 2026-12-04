@@ -74,6 +74,7 @@ def test_trades_land_on_the_level_below_them_split_by_taker_side(spark):
 @pytest.mark.spark
 def test_a_minutes_levels_add_up_to_its_candle_volume_exactly(spark):
     from candle_windowing import build_candles
+    from pyspark.sql import functions as F
 
     rng = random.Random(7)
     trades = [
@@ -81,7 +82,8 @@ def test_a_minutes_levels_add_up_to_its_candle_volume_exactly(spark):
         for _ in range(2000)
     ]
     levels = _levels(spark, trades)
-    candles = build_candles(spark.createDataFrame(trades, TRADES_SCHEMA)).collect()
+    trades_df = spark.createDataFrame(trades, TRADES_SCHEMA).withColumn("trade_id", F.monotonically_increasing_id().cast("string"))
+    candles = build_candles(trades_df).collect()
 
     assert len(candles) == 5
     for candle in candles:

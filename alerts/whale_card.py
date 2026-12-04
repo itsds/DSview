@@ -11,6 +11,11 @@ whale, the format chosen at Phase 1's kickoff (docs/ROADMAP.md):
 A message holding several whales (see whale_batcher.py) is their cards in
 the order they traded, separated by blank lines.
 
+The market is named as a trader reads it, its pair beside its exchange
+(Phase 5b): a Kraken whale's card opens "🐋 SELL · BTCUSD" and its last
+line says "Kraken", not the KRAKEN_BTCUSD DSView files it under
+(config/settings.py's display_name).
+
 Numbers read the way the right panel shows them
 (frontend/src/components/layout/RightPanel.jsx): the notional compact
 ("$242.5K", "$1.2M", at most one decimal, rounding half up like the
@@ -32,6 +37,8 @@ from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Mapping, Optional, Sequence
 
+from config.settings import instrument
+
 WhaleAlert = Mapping[str, Any]
 
 EXCHANGE_NAMES = {"binance": "Binance", "coinbase": "Coinbase", "kraken": "Kraken"}
@@ -48,7 +55,7 @@ _FRACTION = re.compile(r"\.(\d+)")
 def format_card(alert: WhaleAlert) -> str:
     """One whale's three-line card."""
     side = str(alert.get("side") or "?").upper()
-    symbol = alert.get("symbol") or "?"
+    symbol = instrument(alert["symbol"]).display_name if alert.get("symbol") else "?"
     time = parse_time(alert.get("event_time")) or parse_time(alert.get("detected_at"))
     exchange = alert.get("exchange") or "?"
     where_when = EXCHANGE_NAMES.get(exchange, str(exchange).title())

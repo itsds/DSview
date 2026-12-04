@@ -187,6 +187,13 @@ class WeightBudget:
 class BinanceHistoryClient:
     """Pages Binance spot klines and aggTrades. Use as an async context manager, or call close()."""
 
+    # What history_backfill.py asks of every exchange's client (Phase 5b).
+    exchange = "binance"
+    time_factor_us = 1000  # page times are Unix milliseconds
+    has_klines = True
+    candles_from_trades = False
+    sources: Dict[str, str] = {}  # Bronze's own source names (bronze_files.KLINES/AGG_TRADES) are Binance's
+
     def __init__(
         self,
         base_url: str = BINANCE_REST_URL,

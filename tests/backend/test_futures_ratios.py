@@ -130,6 +130,27 @@ def test_what_is_refused(client, symbol, params, detail):
     assert response.status_code == 422 and detail in response.text
 
 
+@pytest.fixture
+def coinbase_market(symbol, monkeypatch):
+    """A Coinbase market whose ratios come from the test's own perpetual, `symbol` (Phase 5b)."""
+    from config import settings
+
+    market = f"CB_{symbol[:-4]}USD"
+    monkeypatch.setitem(
+        settings.INSTRUMENTS,
+        market,
+        settings.Instrument(market, "coinbase", symbol[:-4], "USD", 2, Decimal("1"), f"{symbol[:-4]}-USD", symbol),
+    )
+    return market
+
+
+def test_another_exchanges_market_shows_its_coins_binance_perpetual(client, periods, symbol, coinbase_market):
+    params = {"timeframe": "1h", "start": "2026-11-19T00:00:00Z", "end": "2026-11-21T00:00:00Z"}
+    assert client.get(f"/futures-ratios/{coinbase_market}", params=params).json() == client.get(
+        f"/futures-ratios/{symbol}", params=params
+    ).json() != []
+
+
 def test_a_symbol_without_ratios_has_no_bars(client, postgres_schema, symbol):
     params = {"start": START.isoformat(), "end": (START + timedelta(days=1)).isoformat()}
     assert client.get(f"/futures-ratios/{symbol}", params=params).json() == []
@@ -162,6 +183,7 @@ def test_sends_the_newest_bar_then_every_bar_a_change_touches(client, pg, period
         hourly = expected_bars(periods, timedelta(hours=1))
         assert newest == {
             "symbol": symbol,
+            "perpetual": symbol,
             "timeframe": "1h",
             "window_start": hourly[-1]["window_start"].isoformat(),
             "ratios": hourly[-1]["ratios"],
@@ -212,3 +234,19 @@ def test_closes_with_1011_when_redis_is_unreachable(client, monkeypatch, closed_
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_text()
     assert closed.value.code == 1011
+
+
+def test_another_exchanges_market_is_pushed_its_perpetuals_changes(client, pg, periods, redis_client, symbol, coinbase_market, reader_closed):
+    with client.websocket_connect(f"/ws/futures-ratios/{coinbase_market}?timeframe=1h") as ws:
+        newest = json.loads(ws.receive_text())
+        assert (newest["symbol"], newest["perpetual"]) == (coinbase_market, symbol)
+        assert newest["ratios"] == expected_bars(periods, timedelta(hours=1))[-1]["ratios"]
+
+        wait_for(lambda: _subscribers(redis_client, f"futures_ratio_updates:{symbol}") == 1, timeout=5)
+        nxt = START + PERIODS * PERIOD
+        pg.execute("INSERT INTO futures_ratios VALUES (%s, %s, 'taker_volume', 1.5, 3, 2)", (symbol, nxt))
+        FuturesRatioRedisSink().publish_changes([(symbol, nxt)])
+        pushed = json.loads(ws.receive_text())
+        assert (pushed["symbol"], pushed["window_start"]) == (coinbase_market, "2026-11-20T03:00:00+00:00")
+        ws.close()
+        assert reader_closed.wait(timeout=5)
