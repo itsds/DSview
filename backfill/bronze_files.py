@@ -33,10 +33,12 @@ twice.
 column and the symbol (COINBASE_BTCUSD, ...). Coinbase and Kraken report
 single trades, not Binance's aggregates: each is a row of `agg_trades` on
 its own (first and last trade id its own, `is_best_match` null), which is
-all the footprint and replay need. Coinbase's candles have no trade count
-or taker volume (null); Kraken's are built from its trades
-(trade_klines.py), since its API keeps only 12 hours of them. A file's
-`dsview.source` metadata says where its rows came from.
+all the footprint and replay need. Within the days whose trades the
+backfill fetches, both exchanges' candles are built from those trades
+(trade_klines.py): Kraken's API keeps only 12 hours of candles, and
+Coinbase's don't match its own trades. Beyond them, Coinbase's candles are
+its own, without trade count or taker volume (null). A file's
+`dsview.source` metadata says where its rows came from (`source()`).
 
 Author: @DS
 """
@@ -119,6 +121,15 @@ def coverage(path: Path) -> Optional[Tuple[int, int]]:
         return int(metadata[_COVERS_FROM]), int(metadata[_COVERS_UNTIL])
     except (FileNotFoundError, KeyError, ValueError, pa.ArrowInvalid):
         return None
+
+
+def source(path: Path) -> Optional[str]:
+    """Where a day file's rows came from (its `dsview.source`), or None if there's no readable file."""
+    try:
+        value = (pq.read_schema(path).metadata or {}).get(_SOURCE)
+    except (FileNotFoundError, pa.ArrowInvalid):
+        return None
+    return value.decode() if value is not None else None
 
 
 def covers(path: Path, start_ms: int, end_ms: int) -> bool:

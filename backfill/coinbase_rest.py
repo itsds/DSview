@@ -15,7 +15,18 @@ them, and Bronze keeps them.
   candle carries open, high, low, close and volume only: no trade count,
   quote volume or taker volume, so those columns are null (Bronze keeps
   them unknown, candles_1m's trade_count is NULL). Minutes without trades
-  have no candle, as live makes none.
+  have no candle, as live makes none. **Used only beyond the trade
+  days**: Coinbase's candles don't match its public trades. On Phase 5b's
+  end-to-end run, BTC-USD's candles for 2026-12-03 had the open of the
+  trades of the same minute on 59% of minutes, the high on 60%, the low
+  on 48% and the close on 72% (volume nearly always equal; no clock
+  offset explains it), while the live candles, from the WebSocket's
+  trades, equalled those built from the REST trades on every whole
+  minute. The same candles come from Coinbase Exchange's
+  /products/{id}/candles. So within the days whose trades the backfill
+  fetches, a Coinbase market's candles are built from them
+  (`candles_from_trades`, trade_klines.py), as Kraken's are, and the chart,
+  footprint and replay agree.
 - `agg_trades(product, start, end)`: every trade from Coinbase Exchange's
   public GET /products/{id}/trades, oldest first. Each trade is its own
   row (an aggregate of one fill: first and last trade id are its own).
@@ -31,10 +42,11 @@ them, and Bronze keeps them.
 Both APIs take 10 public requests a second per IP (15 in bursts); each
 gets REQUEST_INTERVAL_SECONDS between requests, half that. Coinbase is
 busy: BTC-USD traded about 1.5 million times a day over November 2026
-(3.7 million on a volatile day), ETH-USD about 270,000 and SOL-USD about
-160,000, so 30 days of the three is about 57,000 trade pages, roughly
-three hours at that pace (measured at Phase 5b's build). A rerun fetches
-only the days Bronze doesn't have; `--trade-days` asks for fewer.
+(4.7 million on 2026-12-03, a volatile one: 17 minutes to fetch),
+ETH-USD about 270,000 and SOL-USD about 160,000, so 30 days of the three
+is about 57,000 trade pages, roughly three hours at that pace (measured
+at Phase 5b's build). A rerun fetches only the days Bronze doesn't have;
+`--trade-days` asks for fewer.
 
 Author: @DS
 """
@@ -66,8 +78,13 @@ class CoinbaseHistoryClient:
 
     exchange = "coinbase"
     time_factor_us = 1  # page times are Unix microseconds
-    candles_from_trades = False
-    sources = {"klines_1m": "coinbase-rest-candles-1m", "agg_trades": "coinbase-exchange-rest-trades"}
+    has_klines = True
+    candles_from_trades = True  # within the trade days: see the module docstring
+    sources = {
+        "klines_1m": "coinbase-rest-candles-1m",
+        "agg_trades": "coinbase-exchange-rest-trades",
+        "trade_klines": "coinbase-exchange-rest-trades-1m",
+    }
 
     def __init__(
         self,

@@ -112,6 +112,6 @@ async def test_an_unknown_pair_ends_the_run_with_krakens_message(fake_binance, f
 
 async def test_there_are_no_kraken_klines_to_fetch(fake_binance, fake_time):
     async with client_for(fake_binance, fake_time) as client:
-        assert client.candles_from_trades
+        assert client.candles_from_trades and not client.has_klines
         with pytest.raises(NotImplementedError, match="built from trades"):
             await collect(client.klines(PAIR, DAY, DAY + HOUR_MS))

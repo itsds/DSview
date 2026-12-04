@@ -76,8 +76,9 @@ class KrakenHistoryClient:
 
     exchange = "kraken"
     time_factor_us = 1  # page times are Unix microseconds
+    has_klines = False
     candles_from_trades = True
-    sources = {"klines_1m": "kraken-rest-trades-1m", "agg_trades": "kraken-rest-trades"}
+    sources = {"agg_trades": "kraken-rest-trades", "trade_klines": "kraken-rest-trades-1m"}
 
     def __init__(
         self,

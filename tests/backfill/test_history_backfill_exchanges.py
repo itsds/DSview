@@ -1,9 +1,10 @@
 """
 Tests for backfill/history_backfill.py with more exchanges (Phase 5b): a
-Coinbase market's candles and trades, a Kraken market's trades and the
-candles built from them, each from its own client against the fake (which
-answers all three exchanges), and exchanges running side by side without
-one's failure stopping another's.
+Coinbase market's candles (its own beyond the trade days, built from its
+trades within them) and trades, a Kraken market's trades and the candles
+built from them, each from its own client against the fake (which answers
+all three exchanges), and exchanges running side by side without one's
+failure stopping another's.
 """
 
 from __future__ import annotations
@@ -129,21 +130,30 @@ async def test_a_coinbase_market_gets_its_candles_and_trades_from_coinbase(run, 
     market, product = coinbase_market
     result = (await run([market]))[market]
 
+    # Coinbase's own candles for the first day; the two trade days' built from their trades.
     klines = [k for k in fake_binance.market.klines_between(product, DAY, END) if k[8]]
     rows = stored_candles(pg, market)
     assert len(rows) == len(klines) == 2 * 1440 + 90
     for row, kline in zip(rows, klines):
         assert row["window_start"] == utc(kline[0])
         assert [row["open"], row["high"], row["low"], row["close"], row["volume"]] == [Decimal(v) for v in kline[1:6]]
-        assert row["trade_count"] is None  # Coinbase's candles don't say
+        from_trades = kline[0] >= DAY + DAY_MS
+        # Coinbase's candles don't say; a count of the day's trades does.
+        assert row["trade_count"] == (fake_binance.market.trades_per_minute if from_trades else None)
     assert result.exchange == "coinbase" and result.revision == 1
+    assert (result.candle_days_fetched, result.candle_days_built) == (1, 2)
+    assert "1 fetched, 2 built from its trades, 0 reloaded from Bronze" in result.summary(market)
 
     for span in plan_days(2, END):
         path = day_path(str(tmp_path), KLINES, market, span.day)
         assert coverage(path) == (span.start_ms, span.end_ms)
-        assert source_of(path) == "coinbase-rest-candles-1m"
         table = pq.read_table(path).to_pylist()
-        assert {r["exchange"] for r in table} == {"coinbase"} and {r["trade_count"] for r in table} == {None}
+        assert {r["exchange"] for r in table} == {"coinbase"}
+        if span.start_ms == DAY:
+            assert source_of(path) == "coinbase-rest-candles-1m"
+            assert {r["trade_count"] for r in table} == {None}
+        else:
+            assert source_of(path) == "coinbase-exchange-rest-trades-1m"
 
     trades = []
     for span in plan_days(1, END):
@@ -165,6 +175,26 @@ async def test_a_coinbase_market_gets_its_candles_and_trades_from_coinbase(run, 
     again = (await run([market]))[market]
     assert fake_binance.requests == []
     assert (again.candle_days_reloaded, again.trade_days_skipped, again.candles_changed) == (3, 2, 0)
+
+
+async def test_a_trade_days_coinbase_candles_from_an_earlier_run_are_rebuilt_from_its_trades(
+    run, fake_binance, pg, coinbase_market, tmp_path
+):
+    market, product = coinbase_market
+    await run([market], candle_days=2, trade_days=0)  # Coinbase's candles for every day
+    result = (await run([market], candle_days=2, trade_days=1))[market]
+
+    # The trade days' files and rows are replaced; the day before is reloaded as it was.
+    assert (result.candle_days_built, result.candle_days_reloaded, result.candle_days_fetched) == (2, 1, 0)
+    assert result.candles_changed == 1440 + 90 and result.revision == 2
+    for span in plan_days(1, END):
+        assert source_of(day_path(str(tmp_path), KLINES, market, span.day)) == "coinbase-exchange-rest-trades-1m"
+    counts = {row["trade_count"] for row in stored_candles(pg, market) if row["window_start"] >= utc(DAY + DAY_MS)}
+    assert counts == {fake_binance.market.trades_per_minute}
+
+    # Built once: the next run reloads them.
+    again = (await run([market], candle_days=2, trade_days=1))[market]
+    assert (again.candle_days_built, again.candle_days_reloaded, again.candles_changed) == (0, 3, 0)
 
 
 async def test_a_coinbase_candle_keeps_the_trade_count_a_live_candle_has(run, fake_binance, pg, coinbase_market):
@@ -197,8 +227,8 @@ async def test_a_kraken_market_builds_its_candles_from_its_trades(run, fake_bina
         assert [row["open"], row["high"], row["low"], row["close"], row["volume"]] == [Decimal(v) for v in kline[1:6]]
         assert row["trade_count"] == fake_binance.market.trades_per_minute
     assert "candles come from Kraken's trades, so they cover the 1 days of trades, not 365" in caplog.text
-    assert (result.candle_days_fetched, result.candles_from_trades, result.revision) == (2, True, 1)
-    assert "2 built from its trades" in result.summary(market)
+    assert (result.candle_days_built, result.candle_days_fetched, result.revision) == (2, 0, 1)
+    assert "0 fetched, 2 built from its trades, 0 reloaded from Bronze" in result.summary(market)
 
     for span in plan_days(1, END):
         klines_path = day_path(str(tmp_path), KLINES, market, span.day)

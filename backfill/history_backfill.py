@@ -24,11 +24,17 @@ trades to work from. Two lanes per symbol, as decided at kickoff:
 exchange (config/settings.py's catalogue), through a client that yields
 the same normalized pages as Binance's: coinbase_rest.py (a year of 1m
 candles, without trade counts, and 30 days of trades) and kraken_rest.py
-(30 days of trades; its API keeps only 12 hours of candles, so a Kraken
-market's candles are built from its trades, trade_klines.py, for the days
-its trades cover). Exchanges run at once, each at its own pace, their
-symbols one after another; one exchange failing doesn't stop the others,
-and the run fails once they're all done.
+(30 days of trades; its API keeps only 12 hours of candles). For the days
+whose trades it fetches, a Coinbase or Kraken market's candles are built
+from those trades (`candles_from_trades`, trade_klines.py), as the live
+pipeline builds them: Coinbase's own candles don't match its public
+trades (Phase 5b's end-to-end run found a minute's open, high, low or
+close off on about half its BTC-USD minutes, while its live candles and
+the ones built from its REST trades agreed), so they're used only beyond
+the trade days, and a Kraken market has candles only where it has trades.
+Exchanges run at once, each at its own pace, their symbols one after
+another; one exchange failing doesn't stop the others, and the run fails
+once they're all done.
 
 Both work a UTC day at a time, newest day first, so an interrupted run has
 already landed the days that matter most. They stop at the minute that
@@ -93,6 +99,7 @@ from config.settings import (
 
 from binance_rest import WEIGHT_BUDGET_PER_MINUTE, BinanceError, BinanceHistoryClient, WeightBudget
 from bronze_files import AGG_TRADES, KLINES, Dataset, covers, day_path, day_writer, page_table
+from bronze_files import source as bronze_source
 from candle_store import CandleStore, StoreError
 from coinbase_rest import CoinbaseHistoryClient
 from exchange_rest import ExchangeError
@@ -114,9 +121,11 @@ MINUTE_MS = 60_000
 DAY_MS = 24 * 60 * MINUTE_MS
 
 # A history client (binance_rest.py's, coinbase_rest.py's, kraken_rest.py's):
-# `exchange`, `time_factor_us` (what its pages' times are in), whether its
-# candles are `candles_from_trades`, its Bronze `sources` names, and
-# klines()/agg_trades() taking the exchange's own market id.
+# `exchange`, `time_factor_us` (what its pages' times are in), whether it
+# `has_klines` (and klines()), whether a trade day's candles are
+# `candles_from_trades`, its Bronze `sources` names ("klines_1m",
+# "agg_trades", "trade_klines": the candles built from its trades), and
+# agg_trades(), each taking the exchange's own market id.
 HistoryClient = Any
 
 
@@ -149,6 +158,7 @@ def plan_days(days: int, end_ms: int) -> List[DaySpan]:
 @dataclass
 class SymbolResult:
     candle_days_fetched: int = 0
+    candle_days_built: int = 0  # from the day's trades (candles_from_trades)
     candle_days_reloaded: int = 0
     candles_changed: int = 0
     oldest_change: Optional[datetime] = None
@@ -166,12 +176,12 @@ class SymbolResult:
             self.oldest_change = oldest
 
     def summary(self, symbol: str) -> str:
-        made = "built from its trades" if self.candles_from_trades else "fetched"
-        candles = (
-            f"candles: {self.candle_days_fetched + self.candle_days_reloaded} days "
-            f"({self.candle_days_fetched} {made}, {self.candle_days_reloaded} reloaded from Bronze), "
-            f"{self.candles_changed:,} rows inserted or changed"
-        )
+        days = [f"{self.candle_days_fetched} fetched"]
+        if self.candles_from_trades:
+            days.append(f"{self.candle_days_built} built from its trades")
+        days.append(f"{self.candle_days_reloaded} reloaded from Bronze")
+        total = self.candle_days_fetched + self.candle_days_built + self.candle_days_reloaded
+        candles = f"candles: {total} days ({', '.join(days)}), {self.candles_changed:,} rows inserted or changed"
         if self.oldest_change is not None:
             candles += f" (oldest {self.oldest_change:%Y-%m-%d %H:%M} UTC)"
         trades = (
@@ -280,20 +290,20 @@ class HistoryBackfill:
             result = results[symbol]
             result.exchange = client.exchange
             result.candles_from_trades = client.candles_from_trades
-            if client.candles_from_trades and candle_days > trade_days:
+            if not client.has_klines and candle_days > trade_days:
                 logger.info(
                     "%s: candles come from %s's trades, so they cover the %d days of trades, not %d",
                     symbol, client.exchange.capitalize(), trade_days, candle_days,
                 )
-            candle_spans = [] if client.candles_from_trades else plan_days(candle_days, end_ms)
+            trade_spans = plan_days(trade_days, end_ms)
+            candle_spans = plan_days(candle_days, end_ms) if client.has_klines else []
+            if client.candles_from_trades:  # a trade day's candles are built in _trade_day()
+                trade_dates = {span.day for span in trade_spans}
+                candle_spans = [span for span in candle_spans if span.day not in trade_dates]
             try:
                 await _all_or_nothing(
                     _each(candle_spans, self._candle_concurrency, lambda span: self._candle_day(client, symbol, span, result)),
-                    _each(
-                        plan_days(trade_days, end_ms),
-                        self._concurrency,
-                        lambda span: self._trade_day(client, symbol, span, result),
-                    ),
+                    _each(trade_spans, self._concurrency, lambda span: self._trade_day(client, symbol, span, result)),
                 )
             finally:
                 # Changed rows are committed even if the run stopped halfway:
@@ -327,15 +337,13 @@ class HistoryBackfill:
             table = pa.concat_tables(tables) if tables else KLINES.schema.empty_table()
             # Postgres first: a day's Bronze file then also means its candles are in.
             changed, oldest = await self._upsert(symbol, table)
-            await asyncio.to_thread(self._write_klines, client, symbol, span, table)
+            await asyncio.to_thread(self._write_klines, symbol, span, table, _source(client, KLINES))
             result.candle_days_fetched += 1
             logger.info("%s candles %s: %d minutes, %d rows inserted or changed", symbol, span.day, table.num_rows, changed)
         result.add_changes(changed, oldest)
 
-    def _write_klines(self, client: HistoryClient, symbol: str, span: DaySpan, table: pa.Table) -> None:
-        with day_writer(
-            self._data_root, KLINES, symbol, span.day, span.start_ms, span.end_ms, _source(client, KLINES)
-        ) as writer:
+    def _write_klines(self, symbol: str, span: DaySpan, table: pa.Table, source: str) -> None:
+        with day_writer(self._data_root, KLINES, symbol, span.day, span.start_ms, span.end_ms, source) as writer:
             writer.write(table)
 
     async def _trade_day(self, client: HistoryClient, symbol: str, span: DaySpan, result: SymbolResult) -> None:
@@ -355,9 +363,15 @@ class HistoryBackfill:
     async def _candles_from_trades(
         self, client: HistoryClient, symbol: str, span: DaySpan, trades_path, result: SymbolResult
     ) -> None:
-        """A day's 1m candles built from its trades file (Kraken's), as _candle_day() fetches Binance's."""
+        """
+        A trade day's 1m candles built from its trades file (Coinbase's,
+        Kraken's), as _candle_day() fetches Binance's. A klines file of the
+        exchange's own candles for the day (an earlier run's, with fewer
+        trade days) is replaced.
+        """
         path = day_path(self._data_root, KLINES, symbol, span.day)
-        if covers(path, span.start_ms, span.end_ms):
+        made_from_trades = _trade_klines_source(client)
+        if covers(path, span.start_ms, span.end_ms) and bronze_source(path) == made_from_trades:
             table = await asyncio.to_thread(pq.read_table, path)
             changed, oldest = await self._upsert(symbol, table)
             result.candle_days_reloaded += 1
@@ -368,8 +382,8 @@ class HistoryBackfill:
 
             table = await asyncio.to_thread(build)
             changed, oldest = await self._upsert(symbol, table)
-            await asyncio.to_thread(self._write_klines, client, symbol, span, table)
-            result.candle_days_fetched += 1
+            await asyncio.to_thread(self._write_klines, symbol, span, table, made_from_trades)
+            result.candle_days_built += 1
         if changed:
             logger.info("%s candles %s: %d minutes from trades, %d rows inserted or changed", symbol, span.day, table.num_rows, changed)
         result.add_changes(changed, oldest)
@@ -406,6 +420,11 @@ class HistoryBackfill:
 
 def _source(client: HistoryClient, dataset: Dataset) -> str:
     return client.sources.get(dataset.name) or dataset.source
+
+
+def _trade_klines_source(client: HistoryClient) -> str:
+    """The `dsview.source` of a klines_1m file built from the client's trades."""
+    return client.sources.get("trade_klines") or f"{_source(client, AGG_TRADES)}-1m"
 
 
 def _trades_name(client: HistoryClient) -> str:
