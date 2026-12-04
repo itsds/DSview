@@ -9,7 +9,7 @@ Keep it current: tick a task when its commit lands, update the phase table
 when a phase is merged, and change the matching node's `status` in
 `docs/architecture.html` as each stage is built.
 
-Last updated: 2026-12-03
+Last updated: 2026-12-04
 
 ## Where things stand
 
@@ -44,7 +44,11 @@ stored in Postgres and shown as four indicators in panes of their own,
 live and on history. BTCUSDT, ETHUSDT and SOLUSDT all flow, each with its
 own price decimals, footprint step and whale threshold from one catalogue
 in `config/settings.py`, and the watchlist switches the chart between
-them. All hardcoded
+them. Coinbase's and Kraken's BTC, ETH and SOL against USD flow beside
+Binance's, nine markets in all, each with its own history from its own
+exchange (candles built from its trades within its 30 days of them),
+shown by pair and exchange, and charted with the ratios of its coin's Binance perpetual.
+All hardcoded
 config lives in `config/settings.py`. `./scripts/test.sh` runs a pytest
 suite over real Kafka, Redis and Postgres plus the frontend's Vitest
 tests, and GitHub Actions runs it on every push.
@@ -72,7 +76,7 @@ then confirmed on the laptop for what only the laptop has.
 | Redis, Postgres | Local installs | `docker compose` |
 | Spark + Kafka connector | Spark 3.5.9 on JDK 17 (Java 21 breaks the Arrow transfer `applyInPandasWithState` uses) | Spark on JDK 17 |
 | Frontend | Real Chromium via Playwright | Your browser |
-| Live market data | Blocked: synthetic trades through ingestion's real producer | Live Binance |
+| Live market data | Coinbase and Kraken, live (Phase 5b); Binance blocked: synthetic trades through ingestion's real producer | Live Binance, Coinbase and Kraken |
 | Telegram API | Blocked: a fake Telegram server | Your real bot |
 | `docker compose`, `scripts/dev.sh` | No Docker daemon | Yes |
 
@@ -901,28 +905,150 @@ which settles whether the thresholds and steps suit the real markets
   The Futures poller follows the perpetual of every market's coin, once
   per perpetual.
 - **Coinbase's candles carry no trade count**, unlike Binance's klines,
-  so `candles_1m.trade_count` becomes nullable: unknown for Coinbase's
-  backfilled minutes. Nothing on the chart shows it.
+  so `candles_1m.trade_count` becomes nullable: unknown for the minutes
+  Coinbase's own candles fill (those before its trade days, as it
+  turned out: see below). Nothing on the chart shows it.
 - **Coinbase's trade history is paged back from a trade id**; a day's
   first trade is found by bisecting ids, so days are fetched in parallel
   as Binance's are. Kraken's is paged forward from a time, at a request a
   second by default.
 - **Bronze keeps one layout for every exchange**: each exchange's trades
-  go to `bronze/agg_trades` as aggregates of one fill, and Kraken's
-  minutes, built from them, to `bronze/klines_1m`, so replay and backtests
-  read every market alike.
+  go to `bronze/agg_trades` as aggregates of one fill, and the minutes
+  built from them to `bronze/klines_1m`, so replay and backtests read
+  every market alike.
 - **The cloud container now reaches Coinbase's and Kraken's APIs**, so
   their adapters are tested on live data here; Binance stays the
   laptop's.
 
-- [ ] Instrument ids that can't collide across exchanges.
-- [ ] Coinbase Advanced Trade and Kraken WS v2 adapters (subclasses of
+- [x] Instrument ids that can't collide across exchanges.
+- [x] Coinbase Advanced Trade and Kraken WS v2 adapters (subclasses of
       `BaseExchangeClient`).
-- [ ] Per-exchange history: what the backfill, replay and backtests do
+- [x] Per-exchange history: what the backfill, replay and backtests do
       for a market that isn't on Binance.
 
 **Done when:** two or more exchanges flow at once, each market on its own
 chart.
+
+**Choices made while building** (inside the kickoff decisions; easy to
+change if you'd rather they went another way):
+
+- **Coinbase's first trade of a day is found by searching trade ids**:
+  its public trades page back from an id and take no time, so a span's
+  ends are found by interpolating on time, then halving, remembering every
+  trade seen: about eight requests for the first day and four for each
+  day after, checked on the real API. Its ids run on one by one, so the
+  days between are then read 1000 ids a request.
+- **Coinbase is the slow exchange to backfill.** Measured on its API in
+  November 2026, BTC-USD trades about 1.46 million times a day (4.7
+  million on 2026-12-03, a volatile one, which took 17 minutes to fetch),
+  ETH-USD 270,000, SOL-USD 160,000: 30 days of
+  the three is about 57,000 requests, three hours at 5 a second, half
+  Coinbase's public limit. Kraken's three are about 8,000 requests, two
+  hours at Kraken's one a second, side by side with Coinbase's. Exchanges
+  run at once, each exchange's markets one after another, and one
+  exchange failing doesn't stop the others.
+- **Kraken's candles only reach as far back as its trades**: `--days`
+  past `--trade-days` is said in the log and skipped for Kraken, never
+  fetched (its API keeps 12 hours of candles).
+- **Coinbase's candles are built from its trades within the trade days**,
+  as Kraken's are; Coinbase's own fill only the days before. Its candles
+  don't match its public trades: on the end-to-end run, BTC-USD's
+  candles for 2026-12-03 had the open of their minute's trades on 59% of
+  minutes, the high on 60%, the low on 48% and the close on 72%, with the
+  volume nearly always equal. Neither a clock offset nor one taker side
+  explains it, and Coinbase Exchange's candle endpoint gives the same
+  candles. Its live candles, from its WebSocket's trades, equalled those
+  built from its REST trades on every minute compared. So the chart, the
+  footprint, replays and backtests now agree on a Coinbase market's trade
+  days. A rerun rebuilds a trade day whose Bronze klines are Coinbase's
+  own (an earlier run's, with fewer trade days).
+- **A live candle keeps its trade count when Coinbase's candle replaces
+  it** (`COALESCE`), before the trade days: Coinbase's has none, so the
+  minute keeps the count Spark gave it, and a minute only the backfill
+  has keeps NULL. Backtests and the replay's comparison read such
+  minutes as traded, not empty.
+- **A minute opens and closes on its first and last trade by time, then
+  trade id** (`candle_windowing.py`). A sweep's fills can share one
+  timestamp (Kraken's to the same 100 ns, Coinbase's to the microsecond,
+  Binance's to the millisecond), and Spark's `min_by`/`max_by` kept
+  whichever tied row it met last, so a minute that opened on a sweep
+  took the sweep's last fill as its open. The end-to-end run found it as
+  3 of 20 Kraken replay minutes differing from their klines; Binance's
+  live candles had it too, less often. Gold's candle query keeps the
+  aggregation in its state, so Gold's candles start afresh once (the
+  laptop checklist).
+- **Kraken's errors come inside an HTTP 200** and are sorted by kind: a
+  rate limit pauses every request (a minute: Kraken names no wait),
+  `EService:` is retried with backoff, anything else ends the run with
+  Kraken's message.
+- **A live ratio message names both the chart's market and the perpetual**
+  (`symbol`, `perpetual`), and the ratio legend's tooltip names the
+  perpetual: "…5-minute data: BTCUSDT" on Coinbase's and Kraken's charts.
+- **A market is shown by its pair and its exchange everywhere**: the
+  watchlist, the top bar, the legend ("BTCUSD · Kraken"), the whale list
+  (the exchange beside each whale's notional, where an eight-decimal
+  Coinbase quantity can't push it out of sight, found on the end-to-end
+  run) and the Telegram card (`🐋 BUY · BTCUSD`, then `Coinbase · …`).
+  DSView's own ids (`KRAKEN_BTCUSD`) only appear in URLs, keys and logs.
+- **The whale list's caption names each coin's threshold once**: "BTC
+  $100K · ETH $50K · SOL $25K or more", not nine entries.
+- **The fake Binance answers Coinbase's and Kraken's history too**, each
+  endpoint in its real shape (Kraken's errors inside a 200 included), so
+  the backfill's tests run every exchange on one server.
+
+Met in the cloud container, on a dev-style stack (Kafka, Redis, Postgres,
+the three Spark jobs, every Python service, the backend and Vite) with
+Coinbase's and Kraken's real WebSockets and REST APIs, and Binance from
+the fake (`tests/fake_binance.py`) with synthetic live trades through
+ingestion's real producer. All nine markets had live candles, EMAs,
+Bronze and a live footprint within a minute (whole dollars for BTC,
+tenths for ETH, cents for SOL, on every exchange). In the first quarter
+hour the whale detector flagged nine real trades over their coin's
+threshold, seven on Coinbase and two on Kraken, the largest a $356K
+Coinbase BTC buy; the fake Telegram's card read `🐋 BUY · BTCUSD`,
+`Coinbase · 01:57:22 UTC`. The backfill took each new market's trades
+from the previous UTC midnight, and two days of Coinbase's own candles
+before them: Coinbase BTC-USD's 2026-12-03 was 4,713,302 trades (17
+minutes), Kraken BTC/USD's 450,273 (8 minutes); each market's indicators
+rebuilt themselves when its revision moved. Checked minute by minute,
+exactly:
+
+- A replay of 20 minutes of Kraken BTC's trades against the klines built
+  from them: 17 of 20 at first. Each of the three others opened on a
+  sweep whose fills share one timestamp, where Spark kept the last fill.
+  20 of 20 once open and close were ordered by trade id.
+- Kraken's live candles (its WebSocket through Spark) against candles
+  rebuilt from its REST trades: every whole minute after that fix equal
+  on all three markets, trade counts included, so the adapter neither
+  missed nor repeated a trade (before it, only the sweep-opened minutes'
+  opens differed).
+- Coinbase's the same: 54 of 54 minutes after the fix (18 per market)
+  equal, trade counts included. Coinbase's own candles for those minutes
+  agreed with them on 3, 9 and 11 of 18 (BTC, ETH, SOL); over all of
+  2026-12-03, BTC-USD's had the open of their minute's trades on 59% of
+  minutes and the low on 48%. Hence Coinbase's trade days now get
+  candles built from its trades.
+- A replay of 20 minutes of Coinbase BTC's trades (177,675) against its
+  klines: 0 of 20 while they were Coinbase's own candles, 20 of 20 once
+  a rerun of the backfill had built them from its trades (34 s for the
+  three markets' two days, nothing fetched; the indicators rebuilt
+  again).
+- Replays of the live recording against Gold: Coinbase SOL 2 of 2,
+  Kraken BTC 5 of 5.
+
+A Kraken ETH chart's ratios were exactly Binance's ETHUSDT's, over REST
+and the live socket (whose messages name both). A Kraken BTC 5m
+backtest's EMAs equalled Spark's on 310 of 310 bars. Chromium: the
+watchlist's nine rows with pair, exchange, live price and day change,
+Kraken's BTC at one decimal; a Kraken chart's legend "BTCUSD · Kraken",
+its EMA "Computed by Spark" after the rebuild and its ratio pane's
+tooltip naming BTCUSDT; Kraken ETH's footprint at $0.50 rows; a Coinbase
+SOL replay started through the backend's API, the whale list saying
+Replay; the Strategy Tester with the Kraken run's trades on the chart;
+no page errors. The suite adds 65 Python tests and 4 Vitest tests; all
+475 and 121 pass. Left for the laptop: Binance live beside the other
+two, the full history (a year of Coinbase candles, 30 days of both
+exchanges' trades), and the phone.
 
 ### Phase 5c — gold
 
